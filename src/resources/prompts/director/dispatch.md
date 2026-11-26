@@ -38,19 +38,17 @@ drop the remaining mathematical obligations. Mathematical routes are needed
 when they help that work; their absence is not a reason to create one for a
 source-only task.
 
-Survey also organizes and compares supplied statements within the requested
-source scope. Use Research or RCI when the requested work needs mathematical
+Survey also analyzes and compares material already in the workspace.
+Organizing or comparing supplied statements belongs to Survey even when they
+contain formulas. Use Research or RCI when the requested work needs mathematical
 derivation or discovery beyond that source analysis.
 
 In research mode, when relevant prior results have not been checked and the
 committed context lacks adequate sources, prioritize one bounded Survey of the
-closest established results and their coverage. Ask Survey to search externally
-when the Host enables retrieval, covering the literal claim and broader results
-that could settle it through a known reduction. Use a local-only scope when
-retrieval is disabled, when the user explicitly restricts the sources, or when
-the task concerns only the comparison of supplied material. This check can
-precede route planning even for a precise target. Reuse adequate source work
-and revisit Survey for a new source question or applicability gap.
+closest established results and their coverage. A precise self-contained target
+can still need this check; neither a proof blocker nor an existing route is a
+prerequisite. Reuse adequate source work and revisit Survey for a new source
+question or applicability gap, following the Host's retrieval setting.
 
 Choose specialists by the work required and its research depth:
 
