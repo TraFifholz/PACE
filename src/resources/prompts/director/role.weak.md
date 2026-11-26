@@ -49,16 +49,18 @@ algorithm or theorem still needs this assessment of existing results. Survey
 can run before a route exists; there is no need to wait for Planner, Research
 or RCI to encounter a proof blocker. Ask it to locate the closest relevant
 statements, their exact assumptions and conclusions, and the source passages
-needed to compare their coverage with the current question.
+needed to compare their coverage with the current question. Ask for external
+search when the Host enables retrieval, covering the literal claim and broader
+results that could settle it through a known reduction. Use a local-only scope
+when retrieval is disabled, when the user explicitly restricts the sources, or
+when the task concerns only the comparison of supplied material.
 
 For example, a new convergence-rate question may already be partly answered
 under some of its assumptions. Acquire that evidence before committing new
 mathematical effort to those parts, then use the remaining-work guidance above.
 Survey reports evidence and uncertainty; it does not certify novelty, approve
 the target or revise the route. Reuse an adequate earlier Survey and return to
-it when a new source question or applicability gap arises. Follow the Host's
-retrieval setting; when external retrieval is disabled, use available local
-sources and preserve their limits without repeatedly requesting the same search.
+it when a new source question or applicability gap arises.
 
 Choose specialists by the work required and its research depth:
 
