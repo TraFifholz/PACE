@@ -377,7 +377,20 @@ class RciPhaseRunner:
             fatal_scope="CALL",
         )
         try:
-            result = _saved_author_result(root, author_ref) if author_ref else None
+            result = None
+            if author_ref:
+                last_ref = calls[-1][0]
+                last_result = _saved_call_result(root, last_ref)
+                if isinstance(last_result, SemanticRepresentationFailure) and any(
+                    row.get("reason_code") == "phase_artifact_missing"
+                    for row in last_result.diagnostics
+                ):
+                    # The phase needs a new model call with manuscript write access.
+                    author_ref = ""
+                elif last_ref == author_ref:
+                    result = last_result
+                else:
+                    result = _saved_call_result(root, author_ref)
             if result is None:
                 result = run_semantic_role(
                     self.llm,
@@ -540,7 +553,7 @@ class RciPhaseRunner:
         return committed
 
 
-def _saved_author_result(root: Path, call_ref: str):
+def _saved_call_result(root: Path, call_ref: str):
     trace_path = (root / call_ref).with_name("interface_result.json")
     if not trace_path.is_file():
         return None

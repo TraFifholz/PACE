@@ -16,6 +16,7 @@ from pace.runtime import prompts
 from pace.runtime.agent_environment import prepare_role_environment, role_home
 from pace.runtime.chat_api import ChatCompletionsLLM, WorkspaceTools
 from pace.runtime.llm import CodexLLM
+from test_rci_pipeline import RciTransport
 from test_research_round_limit import RoundLimitTransport
 
 REVIEW = (
@@ -249,20 +250,33 @@ def test_interrupted_native_receipt_correction_reuses_author_and_session(
     assert runner.run(**task) == result and len(native.calls) == 3
 
 
-def test_missing_original_review_closes_phase_without_receipt_retry(
-    phase_task, monkeypatch
+@pytest.mark.parametrize("invalid_receipt", [False, True])
+def test_missing_original_review_restarts_phase_on_resume(
+    phase_task, monkeypatch, invalid_receipt
 ):
     ws, directory, task = phase_task
-    native = NativePhases(monkeypatch, write_review=False)
+    native = NativePhases(
+        monkeypatch, write_review=False, invalid_first=invalid_receipt
+    )
+    runner = RciPhaseRunner(llm=CodexLLM(max_retries=0))
     with pytest.raises(RciPhaseError) as failure:
-        RciPhaseRunner(llm=CodexLLM(max_retries=0)).run(**task)
+        runner.run(**task)
     assert failure.value.reason_code == "phase_artifact_missing"
-    assert len(native.calls) == 1
+    failed_call_count = 2 if invalid_receipt else 1
+    assert len(native.calls) == failed_call_count
     assert not (directory / "completed_phase.json").exists()
     assert any(
         event.get("stage") == "candidate_critic" and event.get("status") == "failed"
         for event in read_events(ws.root)
     )
+
+    native.write_review = True
+    result = runner.run(**task)
+    assert result.payload["action"] == "ACCEPT"
+    assert (directory / "review.md").read_text() == REVIEW
+    assert native.calls[-1]["thread"] != native.calls[0]["thread"]
+    assert runner.run(**task) == result
+    assert len(native.calls) == failed_call_count + 1
 
 
 def api_tool(name, args):
@@ -350,6 +364,86 @@ def test_api_phase_resumes_exact_conversation_without_rewriting_math(
         e["event_kind"] == "CHAT_CONVERSATION_RESUMED" for e in read_events(ws.root)
     ) == (2 if mode == "interrupted_correction" else 1)
     assert runner.run(**task) == result and len(requests) == expected
+
+
+@pytest.mark.parametrize("draft", [None, " \n"], ids=["missing", "blank"])
+def test_cli_retries_missing_conjecture_manuscript(tmp_path, monkeypatch, draft):
+    root = tmp_path / "rci"
+    transport = RciTransport([], mechanism_count=1)
+    chat = ChatCompletionsLLM(model="fixture", web_search=False)
+    complete = transport.complete_structured_result
+    calls = []
+    manuscript = "The original convergence question remains open."
+
+    def complete_structured_result(prompt, *, ledger_context, **kwargs):
+        if ledger_context["role"] == "rci_conjecture_explorer":
+            calls.append(root / ledger_context["call_ref"])
+            return chat.complete_structured_result(
+                prompt, ledger_context=ledger_context, **kwargs
+            )
+        return complete(prompt, ledger_context=ledger_context, **kwargs)
+
+    def reply(messages, _tools):
+        record = json.loads(calls[-1].read_text())
+        if len(calls) == 1:
+            if len(messages) == 2:
+                return api_tool("read_file", {"path": record["input_refs"][0]})
+            raise RuntimeError("The model transport stopped before submission.")
+        if len(calls) == 3 and len(messages) == 2:
+            change_ref = Path(record["source_prompt_ref"]).with_name("change.md")
+            return api_tool(
+                "write_file", {"path": change_ref.as_posix(), "content": manuscript}
+            )
+        return api_tool("submit_result", {"action": "HANDOFF"})
+
+    monkeypatch.setattr(
+        transport, "complete_structured_result", complete_structured_result
+    )
+    monkeypatch.setattr(chat, "_request", reply)
+    monkeypatch.setattr("pace.agents.director.harness.build_llm", lambda **_: transport)
+    problem = tmp_path / "problem.md"
+    problem.write_text("Investigate convergence of the bounded sequence.\n")
+    assert (
+        cli.main(
+            [
+                "run",
+                "--problem",
+                str(problem),
+                "--output",
+                str(tmp_path),
+                "--problem-id",
+                "rci",
+                "--max-rounds",
+                "1",
+                "--json",
+            ]
+        )
+        == 2
+    )
+    directory = (root / json.loads(calls[0].read_text())["source_prompt_ref"]).parent
+    change = directory / "change.md"
+    if draft is not None:
+        change.write_text(draft)
+
+    resume = ["resume", "--run-dir", str(root), "--json"]
+    assert cli.main(resume) == 2
+    failure_path = calls[1].with_name("interface_result.json")
+    failure = failure_path.read_bytes()
+    assert (
+        json.loads(failure)["diagnostics"][0]["reason_code"] == "phase_artifact_missing"
+    )
+    assert not (directory / "completed_phase.json").exists()
+
+    assert cli.main(resume) == 0
+    assert change.read_text() == manuscript
+    assert (directory / "completed_phase.json").is_file()
+    assert failure_path.read_bytes() == failure
+    assert cli.main(resume) == 0
+    assert len(calls) == 3
+    assert [role for role, _, _ in transport.records] == [
+        "rci_mechanism_explorer",
+        "rci_mechanism_critic",
+    ]
 
 
 class ContinuedRciTransport(RoundLimitTransport):

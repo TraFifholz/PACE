@@ -197,6 +197,9 @@ def _resume_messages(root, directory, context, capabilities, initial):
     calls = call_directory(root, context["call_ref"]).parent
     if explicit_ref:
         candidates = [(root / explicit_ref, previous)]
+    elif context.get("resume_from_call_ref") == "":
+        # An explicit empty reference selects a new conversation.
+        return initial
     else:
         candidates = []
         for event in reversed(read_events(root)):

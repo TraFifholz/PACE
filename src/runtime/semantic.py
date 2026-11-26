@@ -417,6 +417,9 @@ def _semantic_call_once(
                 "input_refs": allowed_inputs,
                 "call_id": call_id,
                 "call_ref": call_ref,
+                "resume_from_call_ref": (host_metadata or {}).get(
+                    "resume_from_call_ref"
+                ),
                 "role": spec.role,
                 "stage": call_name,
                 "archive_refs": (host_metadata or {}).get("archive_refs", ()),
