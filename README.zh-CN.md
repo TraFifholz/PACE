@@ -88,7 +88,7 @@ finding 编号表示一项持续完善的数学结果。核验完整稿件后，
 
 ### 1. 安装 PACE
 
-需要 **Python 3.11+**，以及能访问所选模型的 **Codex CLI** 或 [Chat Completions API](docs/configuration.md#chat-completions-api)。安装时会自动安装用于读取 PDF 文献的 `pypdf`。使用 Codex 时需单独安装 Codex CLI。显式请求论文交付时还需要 `latexmk`、支持 XeLaTeX 的 TeX 发行版和 `pdffonts`，详见 [PDF 工具安装](docs/installation.md#paper-pdf-tools)。
+需要 **Python 3.11+**，以及能访问所选模型的 **Codex CLI** 或 [Chat Completions API](docs/configuration.md#chat-completions-api)。安装时会自动安装用于读取 PDF 文献的 `pypdf`。使用 Codex 时需单独安装 Codex CLI。构建论文 PDF 还需要 `latexmk` 和支持 XeLaTeX 的 TeX 发行版。详见 [PDF 工具安装](docs/installation.md#paper-pdf-tools)。
 
 以下命令使用 Bash。当前在 macOS/Linux 上运行，Windows 用户请使用 WSL，详见[环境要求](docs/installation.md#requirements)。
 

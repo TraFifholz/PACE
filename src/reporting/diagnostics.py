@@ -72,19 +72,15 @@ def check_environment(*, pdf: bool = False) -> dict[str, Any]:
         check_codex_isolation(executable),
     ]
     if pdf:
-        checks.extend(
-            [
-                _probe("latexmk", "latexmk", ["-v"], "Latexmk"),
-                _probe("pdffonts", "pdffonts", ["-v"], r"pdffonts\s+version"),
-            ]
-        )
+        compiler = _probe("latexmk", "latexmk", ["-v"], "Latexmk")
+        checks.append(compiler)
         build = {
             "name": "pdf_compile",
             "ok": False,
             "path": "",
-            "detail": "required PDF tools are unavailable",
+            "detail": "latexmk is unavailable",
         }
-        if all(row["ok"] for row in checks[-2:]):
+        if compiler["ok"]:
             with TemporaryDirectory(prefix="nl-proof-doctor-") as directory:
                 source = Path(directory)
                 style = files("pace.resources").joinpath(
@@ -107,7 +103,7 @@ def check_environment(*, pdf: bool = False) -> dict[str, Any]:
                 build.update(
                     ok=result["status"] == "COMPLETE",
                     detail=result["reason"]
-                    or "compiled formulas, references and bibliography; checked fonts",
+                    or "built a PDF with formulas, references and bibliography",
                 )
         checks.append(build)
     return {
@@ -133,6 +129,6 @@ def execution_capabilities() -> dict[str, Any]:
         },
         "tools": {
             name: shutil.which(name) or ""
-            for name in ("python3", "bash", "latexmk", "pdffonts")
+            for name in ("python3", "bash", "latexmk")
         },
     }

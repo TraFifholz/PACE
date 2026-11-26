@@ -70,14 +70,13 @@ PACE does not load `.env` automatically. Export optional shell variables as desc
 
 ## 3. Prepare paper PDF tools when needed
 
-The research/proof quickstart needs no TeX or Poppler. Explicit `paper` tasks require `latexmk` and `pdffonts` on PATH. Install a [TeX distribution](https://tug.org/texlive/) with XeLaTeX and bibliography tools, and [Poppler](https://poppler.freedesktop.org/). The bundled NeurIPS preprint style needs its LaTeX dependencies, including T1 fonts and courier. Chinese prose uses ctex and Fandol fonts.
+Paper PDF builds require `latexmk` on PATH. Install a [TeX distribution](https://tug.org/texlive/) with XeLaTeX and bibliography tools. The bundled NeurIPS preprint style needs its LaTeX dependencies, including T1 fonts and courier. Chinese prose uses ctex and Fandol fonts.
 
 ```bash
 latexmk -v
-pdffonts -v
 ```
 
-The writer keeps `main.tex`, any bibliography and local assets together. PACE builds in a separate directory, checks unresolved references and Type 3 fonts, and records source delivery separately from PDF build status. These checks do not certify the mathematics.
+The writer keeps `main.tex`, any bibliography and local assets together. PACE compiles from that source directory, writes intermediate files to a temporary directory, and publishes the generated PDF after a successful build.
 
 If tools are unavailable or a build fails, the source remains saved. Repair the toolchain and use `pace resume --run-dir PATH` to retry the selected paper task without rewriting an already committed manuscript.
 
@@ -132,7 +131,7 @@ From the repository root, follow the [quickstart example](../examples/quickstart
 | Transient service retries exhausted | Resolve the service or connection issue, confirm the previous process has stopped, then [resume the saved turn](user-guide.md#resume-an-interrupted-turn) in the same directory. |
 | Initial Orientation/setup failed | Correct the environment or service problem, then use `resume` in the same directory. Committed initialization results are reused. A changed problem statement requires a new turn or problem ID. |
 | Problem directory already exists | Use `continue` for a new turn or `resume` for an unfinished turn, or choose a new problem ID. |
-| Paper build is `FAILED` or `UNAVAILABLE` | Read `build.json` and `build.log`. Verify `latexmk`, `pdffonts`, fonts and required TeX packages, then resume the paper task. |
+| Paper build is `FAILED` or `UNAVAILABLE` | Read `build.json` and `build.log`. Verify `latexmk`, fonts and required TeX packages, then resume the paper task. |
 | Tool versions pass but `doctor --pdf` fails | Repair the TeX installation and required packages, then rerun the compilation check. Base classes, styles and fonts must be readable local files; cloud placeholders or an incomplete distribution can pass a version check and still fail compilation. |
 | Missing prompt/Skill after packaging | From a complete source directory, run `python -m pip install --force-reinstall .`; installed resources belong under `pace/resources/`. |
 

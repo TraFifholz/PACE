@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -85,23 +86,32 @@ def test_cli_keeps_writing_progress_out_of_orientation(tmp_path, monkeypatch, fa
     transport = WritingTransport(failed_action=failed_action)
     monkeypatch.setattr("pace.agents.director.harness.build_llm", lambda **settings: transport)
     monkeypatch.setattr("pace.pipeline.build_llm", lambda **settings: transport)
+    root = tmp_path / "topic"
     builds = []
+    run_process = subprocess.run
 
-    def build_paper(directory):
-        builds.append(directory)
-        status = "UNAVAILABLE" if len(builds) == 1 else "COMPLETE"
-        result = {"status": status, "reason": ""}
-        (directory / "build.json").write_text(json.dumps(result))
-        if status == "COMPLETE":
-            (directory / "main.pdf").write_bytes(b"%PDF-writing-stage")
-        return result
+    def compile_paper(command, **options):
+        if command[0] != "latexmk":
+            return run_process(command, **options)
+        source = options["cwd"]
+        state = json.loads((root / "work/turn001/state/theory_paper.json").read_text())
+        source_ref = state.get("accepted_source_ref") or state["paper_ref"]
+        assert source / "main.tex" == root / source_ref
+        assert (source / "main.tex").is_file()
+        outdir = next(arg for arg in command if arg.startswith("-outdir="))
+        build = (source / outdir.removeprefix("-outdir=")).resolve()
+        assert build.parent == source.parent and build.name.startswith("paper-build-")
+        builds.append(source)
+        (build / "main.aux").touch()
+        if len(builds) == 2:
+            (build / "main.pdf").write_bytes(b"%PDF-writing-stage")
+        return subprocess.CompletedProcess(command, 0, "latexmk finished\n", "")
 
-    monkeypatch.setattr("pace.orchestrator.writing.paper.build_paper", build_paper)
+    monkeypatch.setattr("pace.runtime.paper.subprocess.run", compile_paper)
     problem = tmp_path / "problem.md"
     problem.write_text("Classify all structures satisfying the stated axioms.\n")
     assert cli.main(["run", "--problem", str(problem), "--problem-id", "topic",
                      "--output", str(tmp_path), "--json"]) == 0
-    root = tmp_path / "topic"
     final_report = root / "work/turn001/final_report.json"
     original = final_report.read_bytes()
     for action, agent in (
@@ -116,9 +126,21 @@ def test_cli_keeps_writing_progress_out_of_orientation(tmp_path, monkeypatch, fa
             break
         assert cli.main(arguments) == 0
     if failed_action is None:
-        # Rebuilding an already delivered paper also publishes a finalization event.
+        delivery = root / "results/paper"
+        assert (delivery / "main.tex").is_file()
+        assert not (delivery / "main.pdf").exists()
+        assert json.loads((delivery / "build.json").read_text()) == {
+            "status": "FAILED", "reason": "latexmk did not produce a PDF",
+        }
+        calls = list(transport.calls)
         assert cli.main(["resume", "--run-dir", str(root), "--json"]) == 0
-        assert len(builds) == 2
+        assert transport.calls == calls
+        assert len(builds) == 2 and builds[0] == builds[1]
+        assert (delivery / "main.pdf").read_bytes() == b"%PDF-writing-stage"
+        assert (delivery / "build.log").read_text().startswith("$ latexmk ")
+        assert json.loads((delivery / "build.json").read_text())["status"] == "COMPLETE"
+        assert not (delivery / "main.aux").exists()
+        assert not (delivery / "main.log").exists()
     updates = [event for event in read_updates(root) if event["stage"] == "reporter"]
     assert updates
     assert all(event["stage_ref"] == "work/turn001/finalization" for event in updates)
