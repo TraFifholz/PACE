@@ -523,7 +523,7 @@ def build_instructions(
         workdir=workdir,
         role="RESEARCH_REPORTER",
         resources=resources,
-        refs=("reporter/role.md",),
+        refs=("reporter/role.md", "shared/findings_identity.md"),
     )
 
 

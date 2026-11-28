@@ -49,12 +49,17 @@ explicit derivation connecting its premises to that obligation. Never invent a
 missing connection in this report. Empty applications are valid. Independent
 verification, not this receipt, decides applicability and acceptance.
 
-When a Research or RCI handoff contains a complete standalone mathematical
-result, nominate its original manuscript in the optional finding_refs array.
+Apply the shared mathematical-identity guidance when proposing findings. When a
+Research or RCI handoff contains a complete original result or a complete
+cumulative replacement, nominate its manuscript in the optional finding_refs array.
 The existing main deliverable can be that manuscript; do not request a duplicate
 in findings/. Select one complete original per result, omitting copies, summaries
 and incomplete mechanisms. Omit finding_refs or return an empty array when there
-is no standalone result. This is a proposal for independent review, not approval
+is no such manuscript. Keep supporting calculations, parameter instances and
+incomplete supplements in the progress summary and their original work files;
+do not nominate every local increment as a separate finding. A documented
+application may still be proposed for independent checking without a finding
+nomination. This is a proposal for independent review, not approval
 or a publication decision. Prover handoffs leave finding_refs empty: the complete
 candidate already has its own whole-target verification and publication path.
 

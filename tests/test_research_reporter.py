@@ -26,6 +26,8 @@ def use_reporter(ws):
 @pytest.mark.parametrize('agent', ['research', 'prover', 'rci'])
 def test_reporter_replay_never_calls_author_or_reporter_again(ws, agent, monkeypatch):
     use_reporter(ws)
+    catalog = "results/findings/catalog.md"
+    ws.write_text(catalog, "# Current findings\n\nOne coherent mathematical result.")
     ref = deliver(ws, 1, agent=agent)
     folder = Path(ref).parent
     ws.path(str(folder / 'research_delta.json')).unlink()
@@ -33,6 +35,9 @@ def test_reporter_replay_never_calls_author_or_reporter_again(ws, agent, monkeyp
     original = ws.path(str(folder / 'research.md')).read_bytes()
     run_research_reporter(llm=llm, workdir=ws.root, result_ref=ref)
     assert llm.calls == ['research_reporter_round1']
+    request = json.loads(ws.path(str(folder / 'reporter_request.json')).read_text())
+    assert any(ref.endswith('/snapshot/' + catalog) for ref in request['archive_refs'])
+    ws.write_text(catalog, "# Current findings\n\nThe same result after an update.")
     for name in ('progress.md', 'research_delta.json'):
         ws.path(str(folder / name)).unlink()
     run_research_reporter(llm=llm, workdir=ws.root, result_ref=ref)

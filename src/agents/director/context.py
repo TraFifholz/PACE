@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from pace.artifacts.results import relocate_links
+from pace.artifacts.results import (
+    FINDINGS_ARCHIVE_REF,
+    FINDINGS_CATALOG_REF,
+    FINDINGS_INDEX_REF,
+    relocate_links,
+)
 from pace.artifacts.workspace import _write_json_atomic, work_ref
 from pace.contracts.research.memory import (
     application_is_approved,
@@ -167,7 +172,14 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
             if parent not in related:
                 related.add(parent)
                 pending.append(parent)
-    archives = list(decision.archive_refs)
+    archives = [
+        *decision.archive_refs,
+        *(
+            ref
+            for ref in (FINDINGS_INDEX_REF, FINDINGS_CATALOG_REF, FINDINGS_ARCHIVE_REF)
+            if (root / ref).is_file()
+        ),
+    ]
     premises = set()
     for ident in ids:
         obligation = index["obligations"][ident]

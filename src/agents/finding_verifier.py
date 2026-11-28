@@ -209,7 +209,11 @@ def build_instructions(
         workdir=workdir,
         role="FINDING_VERIFIER",
         resources=resources,
-        refs=("finding_verifier/role.md", "kernel/publication.md"),
+        refs=(
+            "finding_verifier/role.md",
+            "shared/findings_identity.md",
+            "kernel/publication.md",
+        ),
     )
 
 

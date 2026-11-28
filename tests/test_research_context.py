@@ -30,6 +30,23 @@ def test_frozen_view_keeps_mutable_navigation_and_detects_changed_source(ws):
     with pytest.raises(ValueError,match='version changed'):validate_context(ws.root,str(Path(assignment).with_name('context.json')))
 
 
+def test_findings_navigation_is_available_as_frozen_context_without_expanding_proofs(ws):
+    source = ws.work_ref("round0/theorem.md")
+    ws.write_text(source, "# An immutable checked original\n\nIts proof stays on demand.")
+    navigation = "results/findings/catalog.md"
+    ws.write_text(navigation, f"# Current findings\n\n[Original](../../{source})\n")
+    assignment = ws.work_ref("round1/assignment/task.json")
+    context = freeze_context(ws.root, assignment, task(), [])
+    snapshot = next(row["ref"] for row in context["bindings"]
+                    if row["source_ref"] == navigation)
+    assert snapshot in context["archive_refs"]
+    assert source not in [row["ref"] for row in context["bindings"]]
+    assert source not in context["required_refs"]
+    ws.write_text(navigation, "# Findings updated by the next publication")
+    validate_context(ws.root, str(Path(assignment).with_name("context.json")))
+    assert "[Original]" in ws.path(snapshot).read_text()
+
+
 def test_parallel_inputs_frozen_before_planner_finishes(ws, monkeypatch):
     from threading import Event
     from pace.artifacts.context import empty_search_progress

@@ -82,6 +82,18 @@ def test_role_templates_keep_current_values_only_in_task(tmp_path, monkeypatch, 
     assert "CURRENT-TARGET" in task and "Current rounds remaining: 7" in task
     assert "# Global Research Director" not in task
     assert "{{" not in instructions
+    identity = (prompt_root(ws.root) / "shared/findings_identity.md").read_text().strip()
+    for role in (
+        "GLOBAL_RESEARCH_DIRECTOR", "RESEARCH", "RESEARCH_REPORTER",
+        "FINDING_VERIFIER", "MATH_VERIFIER_KERNEL", "WHOLE_PROVER",
+    ):
+        delivered = (role_home(ws.root, role) / "AGENTS.md").read_text()
+        assert delivered.count(identity) == 1, role
+    from pace.agents.rci.prompt_composer import build_instructions as rci_instructions
+
+    for phase in ("CONJECTURE_EXPLORER", "MECHANISM_EXPLORER"):
+        assert rci_instructions(phase=phase, workdir=ws.root).count(identity) == 1
+    assert identity not in rci_instructions(phase="BLIND_PROVER_PROBE", workdir=ws.root)
     extraction = build_problem_extraction_prompt("An exact new request.", workdir=ws.root)
     assert "An exact new request." in extraction
     assert "# Literal Target Locations" not in extraction

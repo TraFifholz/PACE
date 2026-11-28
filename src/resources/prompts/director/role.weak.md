@@ -283,11 +283,10 @@ the existing question reference. Omit unused RCI fields and an unused parallel
 list. `rationale` is explanatory and `input_refs` supplies optional reading
 suggestions; continuation must list its selected question there.
 
-Findings are stable mathematical results, not a count of successful calls.
-For a coherent improvement, request a complete replacement manuscript for the
-existing R entry; preserve the useful earlier cases and exact work-source
-citations. Supporting checks and final report assembly need no new identifier.
-Consult the thematic overview, current catalog and immutable manuscript archive.
+Apply the shared finding-identity guidance when scheduling follow-up work.
+For an update, supply the existing R entry and checked originals and request a
+complete replacement retaining useful earlier cases. A checked supplement can
+wait for that assembly while its actual mathematics remains available for use.
 
 
 ## Versioned research handoff

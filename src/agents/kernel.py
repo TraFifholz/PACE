@@ -398,6 +398,7 @@ def build_instructions(
         refs=(
             "kernel/role.md",
             "shared/output/structured.md",
+            "shared/findings_identity.md",
             "kernel/publication.md",
             "shared/output/findings.md",
             "shared/output/memory.md",

@@ -412,7 +412,7 @@ def build_instructions(*, workdir: Path, resources: Path) -> str:
         workdir=workdir,
         role="GLOBAL_RESEARCH_DIRECTOR",
         resources=resources,
-        refs=("director/role.md",),
+        refs=("director/role.md", "shared/findings_identity.md"),
         project_skills=True,
     )
     return append_skill_catalog(body, workdir=workdir)

@@ -56,10 +56,17 @@ def test_updates_keep_identity_and_exact_dependency_versions(tmp_path):
     assert len(json.loads(ws.path("work/state/findings.json").read_text())["publications"]) == 2
 
 
-def test_stage_verifier_controls_create_update_and_supporting_records(tmp_path, monkeypatch):
+@pytest.mark.parametrize("memory_enabled", [False, True])
+def test_stage_verifier_controls_create_update_and_supporting_records(tmp_path, monkeypatch, memory_enabled):
     ws = RunWorkspace.create(tmp_path, "stages")
     ws.write_text(ws.work_ref("input/problem.md"), "Find the sharp bound.")
     ws.write_json(ws.work_ref("input/target_contract.json"), {"contract_id": "TARGET"})
+    if memory_enabled:
+        from pace.orchestrator.memory import initialize_research_memory
+
+        ws.write_json(ws.work_ref("state/research_execution_policy.json"),
+                      {"research_memory_version": 1})
+        initialize_research_memory(ws.root)
     actions = [{"action": "CREATE"}, {"action": "UPDATE", "finding_ref": "results/findings/R0001.md"},
                {"action": "NONE", "reason": "A supporting computation, not another result."}]
     checked = []
@@ -79,6 +86,8 @@ def test_stage_verifier_controls_create_update_and_supporting_records(tmp_path, 
                       {"agent_id": "research", "status": "SUCCEEDED", "deliverable_ref": source})
         ws.write_json(f"{directory}/assignment/task.json", {"round_index": index})
         completed.append(f"{directory}/agent_result.json")
+        ws.write_json(ws.work_ref("state/director_state.json"),
+                      {"completed_result_refs": list(completed)})
         assert check_stage_findings(llm=object(), workdir=ws.root, completed_result_refs=completed)
         publish_stage_findings(workdir=ws.root, completed_result_refs=completed)
     assert len(checked) == 3

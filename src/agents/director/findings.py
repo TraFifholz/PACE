@@ -89,6 +89,11 @@ def check_stage_findings(
     """
 
     root = Path(workdir).resolve()
+    comparison_refs = [
+        ref
+        for ref in (FINDINGS_INDEX_REF, FINDINGS_CATALOG_REF, FINDINGS_ARCHIVE_REF)
+        if (root / ref).is_file()
+    ]
     # A manuscript may be nominated by a different handoff from the one
     # proposing its application. Resolve publication work before either review.
     findings = {}
@@ -106,7 +111,8 @@ def check_stage_findings(
         )
         for draft_ref in drafts:
             findings.setdefault(
-                draft_ref, {"round_index": int(assignment["round_index"]), "refs": []}
+                draft_ref,
+                {"round_index": int(assignment["round_index"]), "refs": list(comparison_refs)},
             )
             dependencies = result.get("manuscript_dependencies", {}).get(draft_ref)
             if dependencies is None:
@@ -162,7 +168,6 @@ def _check_finding(
     from pace.contracts.research.memory import (
         binding,
         check_finding_record,
-        enabled,
     )
 
     version = binding(root, draft_ref)
@@ -177,12 +182,7 @@ def _check_finding(
             record = None
     if record is None:
         refs = []
-        archives = (
-            ()
-            if enabled(root)
-            else (FINDINGS_INDEX_REF, FINDINGS_CATALOG_REF, FINDINGS_ARCHIVE_REF)
-        )
-        for ref in (draft_ref, *context_refs, *archives):
+        for ref in (draft_ref, *context_refs):
             path = (root / ref).resolve()
             if path.is_relative_to(root) and path.is_file() and not is_call_path(path):
                 relative = path.relative_to(root).as_posix()

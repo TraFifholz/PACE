@@ -126,11 +126,16 @@ def review_payload(request, rejected=()):
 def test_six_scopes_and_publication_share_one_review_with_independent_decisions(
     ws, monkeypatch
 ):
+    navigation = ("results/findings/catalog.md", "results/findings/archive.md")
+    for ref in navigation:
+        ws.write_text(ref, "# Existing findings\n\nRead the related checked originals.")
     manuscript, completed = manuscript_handoff(ws)
     calls = []
 
     def verify(**kwargs):
         request = kwargs["application_request"]
+        assert all(ref in kwargs["input_refs"] for ref in navigation)
+        assert not any(row["ref"] in navigation for row in request["manuscript_bindings"])
         calls.append(request)
         ws.write_text(
             request["review_ref"],

@@ -380,6 +380,7 @@ def specialist_instructions(
                 "shared/transport.md",
                 mode_ref,
                 "shared/output/files.md",
+                "shared/findings_identity.md",
                 "shared/output/findings.md",
                 "shared/output/memory.md",
             )
@@ -425,6 +426,7 @@ def build_specialist_assembly(
             mode_ref,
             "shared/transport.md",
             "shared/output/files.md",
+            "shared/findings_identity.md",
             "shared/output/findings.md",
             *extra_refs,
         )

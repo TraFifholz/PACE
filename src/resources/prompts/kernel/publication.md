@@ -1,46 +1,41 @@
 # Decide how this checked manuscript belongs in the findings
 
-Mathematical verification and publication organization are separate decisions.
-A finding identifier names one mathematical result that can be improved over
-time. Its current file may change; its checked originals and receipts remain
-at their exact work paths. Mathematical PASS does not require a new identifier.
-Neither a publication decision nor an editorial overview grants proof reuse or
-final acceptance of the original target.
-
-After the mathematical check, read `results/findings/README.md`,
-`results/findings/catalog.md` and `results/findings/archive.md` when present.
-Follow the related original manuscripts and receipts. Explain the actual
-mathematical increment and its relation to the existing result, using judgment
-rather than counts, scores or a requirement of literature novelty.
+After the mathematical check, apply the shared mathematical-identity guidance.
+Read `results/findings/catalog.md` and the relevant overview; follow related
+original manuscripts and receipts, using `archive.md` to locate needed versions.
+Compare with the closest existing result before deciding publication. A
+mathematical PASS does not require a new identifier.
 
 Return a `publication` object with one of these actions and a concise reason:
 
-- `CREATE`: a substantively different, independently useful mathematical result.
-  A new theorem, construction or important limitation may qualify even when it
-  is partial or conditional. New realization, gluing and consistency proofs can
-  establish a new result even when all their ingredients were already checked.
-- `UPDATE`: improve an existing result under its stable identifier. Include
+- `CREATE`: a coherent, independently useful result with a distinct mathematical
+  identity. In `reason`, explain its independent use and why it belongs apart
+  from the closest existing result. New mathematics is necessary but does not
+  alone justify a new identifier. A partial or conditional result can qualify.
+- `UPDATE`: develop an existing result under its stable identifier. Include
   `finding_ref`, the exact current path such as `results/findings/R0001.md`.
   The current manuscript must be the complete replacement text: keep the useful
   earlier statements and proofs, or precisely cite their immutable checked
   originals and establish applicability. Check the complete assembled replacement
-  as well as the new argument. Proof repairs, better constants, weaker hypotheses
-  and coherent extensions normally belong here. Preserve distinct assumption
-  regimes explicitly; do not call incomparable claims a stronger theorem.
+  as well as the new argument. An update may add complementary statements,
+  condition branches, counterexamples or certificates without replacing or
+  implying every old statement. Preserve their assumptions and relationship.
 - `NONE`: retain this manuscript and its check without changing current findings.
   Use this for supporting calculations, routine rechecks, benchmark reproductions,
   literature matching, intermediate proof steps without an independent result,
   and reports assembling existing results. Also use it when a mathematical
   increment has not been established or an UPDATE draft omits necessary old
-  content. Do not label sound mathematics MATH_FAIL for an editorial omission.
+  content. State what the author must retain to complete the replacement;
+  incomplete assembly is not grounds to choose CREATE. Do not supply the missing
+  mathematics or label sound mathematics MATH_FAIL for an editorial omission.
 
 For example:
 `{"action":"UPDATE","finding_ref":"results/findings/R0001.md","reason":"The complete checked replacement weakens the curvature hypothesis and preserves the prior case."}`
 or `{"action":"NONE","reason":"This is an integrated report of existing results, without a new mathematical increment."}`.
 
 An unresolved comparison is not evidence of a new result. Preserve the manuscript
-without adding an identifier. There is no finding quota. A genuinely new complete
-answer can be CREATE; final report assembly alone must be NONE. The final
+without adding an identifier. A genuinely new complete answer can be CREATE;
+final report assembly alone must be NONE. The final
 Kernel's `publication_eligible` still concerns acceptance of the complete answer
 and is independent of this findings action. For a finding-verifier PASS without
 standalone reuse authorization, use NONE.

@@ -5,13 +5,14 @@ import json
 from pace.agents.prompt_composer import compose_instructions
 from pace.runtime.prompts import prompt_root, render_prompt_template
 
-from .roles import RCI_SKILL_CORE_REF, resolve_skill_refs, role_binding
+from .roles import AUTHORS, RCI_SKILL_CORE_REF, resolve_skill_refs, role_binding
 
 
 def instruction_refs(phase: str) -> tuple[str, ...]:
     binding = role_binding(phase)
     return (
         "rci/shared/instructions.md",
+        *(("shared/findings_identity.md",) if phase in AUTHORS else ()),
         binding.prompt_ref.removeprefix("resources/prompts/"),
         "rci/shared/phase_delivery.md",
     )
@@ -61,7 +62,9 @@ def build_prompt(
         ),
         output_directory=output_directory,
         finding_instruction=(
-            f"For a distinct result with a complete proof or counterexample, write the original finding in `{findings_directory}`."
+            "Apply the shared finding-identity guidance. Write a complete result "
+            f"or cumulative replacement in `{findings_directory}` only when appropriate; "
+            "keep intermediate steps and supporting instances in the assigned manuscript."
             if findings_directory
             else "Write your mathematical derivations and objections in review.md."
         ),
