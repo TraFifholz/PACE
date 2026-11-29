@@ -21,12 +21,14 @@ class RciTransport(RoundLimitTransport):
         probe=None,
         interrupt_review=False,
         resolve=False,
+        local_gaps=(),
     ):
         super().__init__("rci")
         self.decisions = iter(decisions)
         self.mechanism_count = mechanism_count
         self.probe = probe
         self.interrupt_review = interrupt_review
+        self.local_gaps = iter(local_gaps)
         self.resolve = resolve
         self.records = []
         self.mechanisms = []
@@ -86,7 +88,11 @@ class RciTransport(RoundLimitTransport):
                 if self.interrupt_review:
                     self.interrupt_review = False
                     raise KeyboardInterrupt
-                payload = {}
+                if "LOCAL_REPAIR" in prompt:
+                    gap = next(self.local_gaps, None)
+                    payload = {"action": "LOCAL_REPAIR", "gap_id": gap} if gap else {"action": "ROUTE_DECISION"}
+                else:
+                    payload = {}
             elif role == "rci_conjecture_explorer":
                 assert any(
                     DIAGNOSIS in (root / ref).read_text() for ref in inputs["EVIDENCE"]
@@ -244,6 +250,95 @@ def test_probes_run_individually_on_their_own_statement(
     ]
 
 
+def test_cli_continues_saved_rci_question_and_reuses_finished_phase(tmp_path, monkeypatch):
+    from pace.agents.rci import assignment
+    from pace.agents.director.context import load_index
+
+    class ContinuationTransport(RoundLimitTransport):
+        def complete_structured_result(self, prompt, *, workdir, call_name, ledger_context, **kwargs):
+            root = Path(workdir)
+            question = work_ref(root, "round1/assignment/task.json")
+            obstacle = work_ref(root, "round1/rci/attempt_001/001_conjecture_explorer/change.md")
+            role = ledger_context["role"]
+            if call_name.startswith("global_research_director_"):
+                if call_name.endswith("0002"):
+                    assert question in prompt and obstacle in prompt
+                corrected = call_name.endswith("_receipt_correction")
+                if corrected:
+                    assert "This RCI work order already ran" in prompt
+                payload = {
+                    "action": "DISPATCH", "agent_id": "rci",
+                    "next_step_kind": "CONTINUE", "branch_id": "b-target",
+                    "obligation_ids": ["target"], "change_refs": [],
+                    "prompt_brief": (
+                        "Use a block estimate to address the recorded obstacle."
+                        if corrected else "Explore whether a one-step estimate gives convergence."
+                    ),
+                    "research_operation": "CONTINUE_PROBLEM" if corrected else "NEW_PROBLEM",
+                    "research_problem_ref": question if corrected else "",
+                    "input_refs": [question] if corrected else [work_ref(root, "input/problem.md")],
+                }
+            elif role.startswith("rci_"):
+                record = json.loads((root / ledger_context["call_ref"]).read_text())
+                directory = (root / record["source_prompt_ref"]).parent
+                if role == "rci_mechanism_explorer":
+                    inputs = json.loads((directory / "prompt_assembly.json").read_text())[
+                        "phase_inputs"
+                    ]["input_refs"]
+                    assert inputs["CANDIDATE"] == [question]
+                    assert obstacle in inputs["SOURCE"]
+                else:
+                    assert role == "rci_conjecture_explorer"
+                (directory / "change.md").write_text("The estimate leaves a boundedness gap.")
+                payload = {"action": "HANDOFF"}
+            elif role == "RESEARCH_REPORTER":
+                note = next(ref for ref in ledger_context["input_refs"] if ref.endswith("/change.md"))
+                payload = {"summary": "The original boundedness gap remains.", "delta": {
+                    "schema_version": "research_delta/v1", "branch_id": "b-target",
+                    "obligation_ids": ["target"], "change_ref": note, "applications": [],
+                    "attempt": {"outcome": "METHOD_OBSTRUCTION", "obstacle_ref": note,
+                                "reopen_condition_ref": note},
+                }}
+            else:
+                return super().complete_structured_result(
+                    prompt, workdir=workdir, call_name=call_name, ledger_context=ledger_context, **kwargs
+                )
+            return self._reply(
+                json.dumps(payload), workdir=root, call_name=call_name,
+                ledger_context=ledger_context, structured=True,
+            )
+
+    transport = ContinuationTransport("rci")
+    monkeypatch.setattr("pace.agents.director.harness.build_llm", lambda **_: transport)
+    problem = tmp_path / "problem.md"
+    problem.write_text("Investigate convergence of the bounded sequence.\n")
+    write = assignment._write_text_atomic
+
+    def interrupt_handoff(path, text):
+        if path.parent.name == "round2":
+            raise KeyboardInterrupt
+        write(path, text)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(assignment, "_write_text_atomic", interrupt_handoff)
+        assert cli.main([
+            "run", "--problem", str(problem), "--output", str(tmp_path),
+            "--problem-id", "rci", "--max-rounds", "2", "--resource-variant",
+            "standard", "--json",
+        ]) == 130
+    root = tmp_path / "rci"
+    calls = list(transport.calls)
+    assert sum("conjecture_explorer" in name for name in calls) == 1
+    assert sum("mechanism_explorer" in name for name in calls) == 1
+    assert calls.count("global_research_director_0002_receipt_correction") == 1
+    assert cli.main(["resume", "--run-dir", str(root), "--json"]) == 0
+    assert transport.calls == [*calls, "research_reporter_round2"]
+    question = work_ref(root, "round1/assignment/task.json")
+    assert [a["research_problem_ref"] for a in load_index(root)["attempts"]] == [question, question]
+    assert cli.main(["resume", "--run-dir", str(root), "--json"]) == 0
+    assert transport.calls == [*calls, "research_reporter_round2"]
+
+
 def test_cli_resumes_interrupted_review_after_committed_mechanism(
     tmp_path, monkeypatch
 ):
@@ -267,7 +362,9 @@ def test_cli_resumes_interrupted_review_after_committed_mechanism(
     root = tmp_path / "resume-rci"
     mechanism = root / transport.mechanisms[0]
     original = mechanism.read_bytes()
-    assert (mechanism.parent / "completed_phase.json").is_file()
+    checkpoint = json.loads((mechanism.parent / "completed_phase.json").read_text())
+    assert set(checkpoint) == {"outputs"}
+    assert str((mechanism.parent / "output.json").relative_to(root)) in checkpoint["outputs"]
 
     assert cli.main(["resume", "--run-dir", str(root), "--json"]) == 0
     assert [role for role, _, _ in transport.records] == [
@@ -278,6 +375,9 @@ def test_cli_resumes_interrupted_review_after_committed_mechanism(
     ]
     assert transport.records[1][1] == transport.records[2][1]
     assert mechanism.read_bytes() == original
+    traces = list((root / "work/turn001").rglob("interface_result.json"))
+    successful = [t for path in traces if (t := json.loads(path.read_text()))["host"]["semantic_status"] == "PASS"]
+    assert successful and all("payload" not in t and (root / t["host"]["response_ref"]).is_file() for t in successful)
 
 
 def test_call_budget_preserves_original_mechanism_and_review(tmp_path, monkeypatch):
@@ -306,3 +406,41 @@ def test_resolved_question_has_one_original_for_independent_review(
     assert request["manuscript_refs"] == [ref]
     assert ref in request["required_refs"]
     assert [role for role, _, _ in transport.records] == ["rci_mechanism_explorer"]
+
+
+def test_local_repair_replays_committed_critic_and_escalates_recurring_gap(tmp_path, monkeypatch):
+    from pace.agents.rci.phase_runner import BudgetedPhaseRunner
+
+    transport = RciTransport(["HANDOFF"], mechanism_count=2, local_gaps=["tail-bound", "tail-bound"])
+    run_phase = BudgetedPhaseRunner.run
+    def interrupt(self, **kw):
+        if kw["phase"] == "MECHANISM_EXPLORER" and kw["input_refs"]["BASE_MECHANISM"]:
+            raise KeyboardInterrupt
+        return run_phase(self, **kw)
+    with monkeypatch.context() as patch:
+        patch.setattr(BudgetedPhaseRunner, "run", interrupt)
+        patch.setattr("pace.agents.director.harness.build_llm", lambda **_: transport)
+        question = tmp_path / "problem.md"
+        question.write_text("Investigate convergence of the bounded sequence.\n")
+        assert cli.main(["run", "--problem", str(question), "--output", str(tmp_path),
+                         "--problem-id", "rci", "--resource-variant", "standard",
+                         "--max-rounds", "1", "--json"]) == 130
+    root = tmp_path / "rci"
+    monkeypatch.setattr("pace.agents.director.harness.build_llm", lambda **_: transport)
+    assert cli.main(["resume", "--run-dir", str(root), "--json"]) == 0
+    names = [name for name, _, _ in transport.records]
+    assert names == ["rci_mechanism_explorer", "rci_mechanism_critic",
+                     "rci_mechanism_explorer", "rci_mechanism_critic", "rci_conjecture_explorer"]
+    _, review_dir, _ = transport.records[1]
+    _, _, inputs = transport.records[2]
+    assert inputs["BASE_MECHANISM"] == transport.mechanisms[:1]
+    assert (review_dir / "review.md").relative_to(root).as_posix() in inputs["EVIDENCE"]
+    assert (review_dir / "review.md").read_text() == DIAGNOSIS
+
+
+def test_weak_rci_uses_the_original_critic_receipt(tmp_path, monkeypatch):
+    transport = RciTransport(["HANDOFF"], mechanism_count=1)
+    run_rci(tmp_path, monkeypatch, transport, "--resource-variant", "weak")
+    roles = [name for name, _, _ in transport.records]
+    assert roles == ["rci_mechanism_explorer", "rci_mechanism_critic", "rci_conjecture_explorer"]
+    assert "action" not in json.loads((transport.records[1][1] / "output.json").read_text())

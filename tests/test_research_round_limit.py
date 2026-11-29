@@ -51,9 +51,10 @@ class RoundLimitTransport(ProofPublicationTransport):
                            ledger_context=ledger_context, structured=True)
 
 
+@pytest.mark.parametrize("variant", ["standard", "weak"])
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_cli_whole_acceptance_delivers_without_six_optional_application_reviews(
-    tmp_path, monkeypatch, interrupted
+    tmp_path, monkeypatch, interrupted, variant
 ):
     from pace.agents.director.findings import pending_finding_checks
 
@@ -94,7 +95,7 @@ def test_cli_whole_acceptance_delivers_without_six_optional_application_reviews(
             if call_name.startswith("research_reporter_"):
                 request_ref = next(
                     ref
-                    for ref in ledger_context["input_refs"]
+                    for ref in (*ledger_context["input_refs"], *ledger_context.get("archive_refs", ()))
                     if ref.endswith("/reporter_request.json")
                 )
                 request = json.loads((root / request_ref).read_text())
@@ -213,6 +214,7 @@ def test_cli_whole_acceptance_delivers_without_six_optional_application_reviews(
             root.name,
             "--output",
             str(tmp_path),
+            "--resource-variant", variant,
             "--max-rounds",
             "2",
             "--json",
@@ -223,7 +225,8 @@ def test_cli_whole_acceptance_delivers_without_six_optional_application_reviews(
     report = json.loads((root / work_ref(root, "final_report.json")).read_text())
     assert report["result"] == "PASS" and report["run_status"] == "completed"
     index = json.loads((root / "memory/research_index.json").read_text())
-    assert len(index["applications"]) == 6
+    assert len(index["applications"]) == (1 if variant == "standard" else 6)
+    assert len(index["attempts"][-1]["applications"]) == 6
     assert index["obligations"]["target"]["status"] == "CLOSED"
     assert all(index["obligations"][ident]["status"] == "OPEN" for ident in scopes[1:])
     assert (
@@ -250,8 +253,101 @@ def test_cli_whole_acceptance_delivers_without_six_optional_application_reviews(
     assert transport.calls == calls
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_cli_director_passes_survey_retrieval_policy(tmp_path, monkeypatch, enabled):
+    urls = ["https://example.invalid/primary.txt", "https://example.invalid/lemma.txt"]
+    requests = []
+    transports = []
+
+    class SurveyTransport(RoundLimitTransport):
+        def complete_structured_result(self, prompt, *, call_name, **kwargs):
+            assert not self.web_search
+            if call_name.startswith("global_research_director_"):
+                policy = "enabled" if enabled else "disabled"
+                assert f"Host retrieval policy for Survey: {policy}." in prompt
+                if enabled:
+                    assert "The offline restriction applies to this Director call." in prompt
+            return super().complete_structured_result(prompt, call_name=call_name, **kwargs)
+
+        def complete_unstructured_result(self, prompt, *, workdir, call_name, ledger_context):
+            assert call_name == "director_led_survey_01"
+            assert self.web_search is enabled
+            assert f"Host URL retrieval: {'enabled' if enabled else 'disabled'}." in prompt
+            response = super().complete_unstructured_result(
+                prompt, workdir=workdir, call_name=call_name, ledger_context=ledger_context
+            )
+            stage = Path(workdir) / work_ref(workdir, "round1")
+            (stage / "source_manifest.json").write_text(
+                json.dumps({"items": [{"primary_artifact_url": url} for url in urls]}),
+                encoding="utf-8",
+            )
+            return response
+
+    def build(**settings):
+        transport = SurveyTransport()
+        transport.web_search = settings["web_search"]
+        transports.append(transport)
+        return transport
+
+    def fetch(origin):
+        requests.append(origin)
+        return b"Primary source text.", "text/plain", origin
+
+    monkeypatch.setattr("pace.agents.director.harness.build_llm", build)
+    monkeypatch.setattr("pace.runtime.sources._fetch_url", fetch)
+    problem = tmp_path / "problem.md"
+    problem.write_text(f"Prove 2+2=4. Check both sources: {', '.join(urls)}.", encoding="utf-8")
+    assert cli.main([
+        "run", "--problem", str(problem), "--problem-id", "survey-policy",
+        "--output", str(tmp_path), "--max-rounds", "1",
+        "--web-search-mode", "on" if enabled else "off", "--json",
+    ]) == 0
+    root = tmp_path / "survey-policy"
+    stage = root / "work/turn001/round1"
+    result = json.loads((stage / "agent_result.json").read_text(encoding="utf-8"))
+    assert result["status"] == "SUCCEEDED"
+    assert result["external_retrieval_enabled"] is enabled
+    assert requests == (urls if enabled else [])
+    if enabled:
+        acquired = list((stage / "sources").glob("item_*/file_*/primary.txt"))
+        assert len(acquired) == 1 and acquired[0].read_text() == "Primary source text."
+        assert len(list((stage / "sources").glob("item_*/file_*/lemma.txt"))) == 1
+    before = sum(len(transport.calls) for transport in transports)
+    assert cli.main(["resume", "--run-dir", str(root), "--json"]) == 0
+    assert sum(len(transport.calls) for transport in transports) == before
+    assert requests == (urls if enabled else [])
+    assert sum(t.calls.count("director_led_survey_01") for t in transports) == 1
+
+
 def test_cli_stops_uncharged_research_and_saves_limits_per_turn(tmp_path, monkeypatch, capsys):
-    transport = RoundLimitTransport()
+    class FollowupTransport(RoundLimitTransport):
+        def complete_structured_result(
+            self, prompt, *, workdir, call_name, ledger_context, **kwargs
+        ):
+            if call_name == "global_research_director_0002_receipt_correction":
+                assert "The same Survey work order already ran" in prompt
+                assert "missing decisive primary-source passage" in prompt
+                payload = {
+                    "action": "DISPATCH",
+                    "agent_id": "survey",
+                    "prompt_brief": "Locate the missing proof of the second addition lemma.",
+                    "rationale": "The first source lacks the proof of that lemma, which determines "
+                    "whether its hypotheses cover the assigned equality.",
+                    "input_refs": [work_ref(workdir, "round1/survey_deliverable.md")],
+                    "obligation_ids": ["target"],
+                    "branch_id": "b-target",
+                    "next_step_kind": "CONTINUE",
+                }
+                return self._reply(
+                    json.dumps(payload), workdir=workdir, call_name=call_name,
+                    ledger_context=ledger_context, structured=True,
+                )
+            return super().complete_structured_result(
+                prompt, workdir=workdir, call_name=call_name,
+                ledger_context=ledger_context, **kwargs,
+            )
+
+    transport = FollowupTransport()
     monkeypatch.setattr("pace.agents.director.harness.build_llm", lambda **settings: transport)
     problem = tmp_path / "problem.md"
     problem.write_text("Prove 2+2=4.\n")
@@ -270,6 +366,8 @@ def test_cli_stops_uncharged_research_and_saves_limits_per_turn(tmp_path, monkey
     assert view["latest_survey"] in view["required_refs"]
     assert view["latest_survey"] in transport.round_prompts[1] and view["survey_remaining"] == 3
     assert len(transport.round_prompts) == 2
+    assert transport.calls.count("global_research_director_0002_receipt_correction") == 1
+    assert transport.calls.count("director_led_survey_02") == 1
     assert "Remaining research rounds (including the next dispatch): 2" in transport.round_prompts[0]
     final = (root / "work/turn001/final_report.json").read_bytes()
     calls = len(transport.calls)
@@ -458,7 +556,8 @@ def test_parallel_dispatch_reserves_only_remaining_rounds(research_workspace, li
     assert not ws.path(ws.work_ref(f"round{limit + 1}")).exists()
 
 
-def test_resume_finishes_the_reserved_last_round_without_redispatch(research_workspace):
+@pytest.mark.parametrize("composer_id", ["", "custom-call"])
+def test_resume_finishes_the_reserved_last_round_without_redispatch(research_workspace, composer_id):
     ws = research_workspace
     attempts = []
 
@@ -472,16 +571,27 @@ def test_resume_finishes_the_reserved_last_round_without_redispatch(research_wor
     engine = DirectorLedEngine(workdir=ws.root,
         director=lambda **_: {"action": "DISPATCH", "agent_id": "survey", "prompt_brief": "Inspect sources.",
                              "input_refs": [ws.work_ref("input/problem.md")]},
-        composer=lambda **_: PromptComposerResult(final_prompt="Inspect the fixed sources.", call_id="composer"),
+        composer=lambda **_: PromptComposerResult(final_prompt="Inspect the fixed sources.", call_id=composer_id),
         specialists={"survey": specialist}, target_contract_id="TARGET", max_rounds=1, commit_memory=commit_round_memory, commit_results=publish_stage_findings)
     with pytest.raises(KeyboardInterrupt):
         engine.run()
-    assert json.loads(engine.state_path.read_text())["round_index"] == 1
+    state = json.loads(engine.state_path.read_text())
+    assert state["round_index"] == 1
+    manifest = json.loads((ws.root / state["last_composer_manifest_ref"]).read_text())
+    if composer_id:
+        assert manifest["composer_call_id"] == composer_id
+    else:
+        assert "composer_call_id" not in manifest
+    prompt = ws.root / state["pending_prompt_ref"]
+    content = prompt.read_bytes()
+    assert content.count(b"## Available methods") == 1
+    engine.composer = lambda **_: pytest.fail("Resume must reuse the committed prompt.")
     engine.director = lambda **_: pytest.fail("The reserved last round must resume without a new decision.")
     result = engine.resume()
     assert result.phase == "FINALIZE"
     assert result.state.stop_reason == "RESEARCH_ROUND_LIMIT_REACHED"
     assert attempts == [1, 1]
+    assert prompt.read_bytes() == content
     assert not ws.path(ws.work_ref("round2")).exists()
 
 
@@ -597,7 +707,7 @@ class CreditTransport(RoundLimitTransport):
             self.agent = "research" if not self.round_prompts else "prover"
         if call_name.startswith("math_verifier_kernel_") and self.prover_calls == 1:
             return self._reply(json.dumps({"stage_status": "MATH_FAIL",
-                "canonical_blockers": [{"reason": "The first draft has no complete derivation."}]}),
+                "summary": "The first draft has no complete derivation.", "proof_location": "Concluding equality."}),
                 workdir=workdir, call_name=call_name, ledger_context=ledger_context, structured=True)
         return super().complete_structured_result(prompt, workdir=workdir, call_name=call_name,
                     ledger_context=ledger_context, **kwargs)
