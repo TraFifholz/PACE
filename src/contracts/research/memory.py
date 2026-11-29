@@ -107,13 +107,8 @@ def enabled(root: Path) -> bool:
     if not path.is_file():
         return False
     policy = json.loads(path.read_text())
-    if (
-        policy.get("research_memory_version") != 1
-        or policy.get("research_delta_owner") != "reporter"
-    ):
-        raise ValueError(
-            "unsupported research memory policy; resume with the run's original PACE version"
-        )
+    if policy.get("schema_version") != "research_execution_policy/v1" or policy.get("mode") not in {"research", "proof"}:
+        raise ValueError("invalid research execution policy")
     return True
 
 
@@ -204,7 +199,7 @@ def _check_locator(path: Path, locator: str) -> None:
         )
 
 
-def repair_route_references(root: Path, ref: str) -> list[dict]:
+def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="") -> list[dict]:
     """Split verified file#anchor references without changing any mathematical text."""
     from pace.artifacts.workspace import _write_json_atomic
 
@@ -212,15 +207,26 @@ def repair_route_references(root: Path, ref: str) -> list[dict]:
     if (path.parent / "memory_commit.json").exists():
         return []  # Committed evidence is immutable.
     original = read_json(root, ref)
-    if original.get("schema_version") != "route_relations/v1":
+    if original.get("schema_version", "route_relations/v1" if route_ref else None) != "route_relations/v1":
         return []
     data = json.loads(json.dumps(original))
+    if route_ref:
+        data.setdefault("schema_version", "route_relations/v1")
+        if data.setdefault("change_ref", route_ref) != route_ref:
+            raise ValueError("change_ref must identify the assigned Planner manuscript")
     changes = []
     errors = []
     for index, row in enumerate(data.get("obligations", [])):
         if not isinstance(row, dict):
             continue
+        if route_ref:
+            row.setdefault("branch_id", branch_id)
+            row.setdefault("statement_ref", route_ref)
         for field in ("statement", "scope"):
+            if route_ref and field == "scope" and "scope_ref" not in row:
+                row["scope_ref"] = row["statement_ref"]
+                if "statement_locator" in row:
+                    row.setdefault("scope_locator", row["statement_locator"])
             key, locator_key = field + "_ref", field + "_locator"
             value = row.get(key)
             if not isinstance(value, str) or "#" not in value:
@@ -272,6 +278,7 @@ def repair_route_references(root: Path, ref: str) -> list[dict]:
             item["before_sha256"] == repair["before_sha256"] for item in history
         ):
             _write_json_atomic(audit, [*history, repair])
+    if data != original:
         _write_json_atomic(path, data)
     return changes
 
@@ -409,6 +416,53 @@ def application_review_bindings(app: dict) -> list[dict]:
     return list({digest(row): row for row in bindings}.values())
 
 
+def strengthening_base(root: Path, source: str) -> dict:
+    """Bind the exact independent judgment whose assumptions an addendum may use."""
+    from pace.artifacts.results import FINDINGS_STATE_REF, committed_finding_refs
+    from pace.contracts.proof.binding import resolve_verification_binding
+    from pace.runtime.prompts import standard_research
+
+    if not standard_research(root):
+        raise ValueError("STRENGTHEN is available in standard research only")
+    original = binding(root, source)
+    owner = original.get("source_result_ref")
+    if not owner or is_rci_critic_material(source):
+        raise ValueError("select a checked mathematical original, not a catalogue or progress file")
+    check_source_ownership(root, original)
+    target = read_json(root, work_ref(root, "input/target_contract.json"))
+    owner_turn = Path(owner).parts[1]
+    if read_json(root, work_ref(root, "input/target_contract.json", turn_id=owner_turn)) != target:
+        raise ValueError("the checked base belongs to a different target")
+    receipt = str(Path(source).with_suffix(".verification.json"))
+    state_ref = work_ref(root, "state/director_state.json")
+    state = read_json(root, state_ref) if (root / state_ref).is_file() else {}
+    if source in state.get("accepted_candidate_refs", ()):
+        verified = resolve_verification_binding(
+            root, verification_binding_ref=str(Path(owner).parent / "verification/verification_binding.json"),
+            proof_ref=source, target_contract_id=target["contract_id"],
+        )
+        if verified["status"] != "PASS":
+            raise ValueError("the base candidate has no independent PASS")
+        receipt = verified["binding"]["kernel_ref"]
+        summary = verified["kernel"]["summary"]
+    elif (root / receipt).is_file():
+        if source not in committed_finding_refs(root, owner):
+            # A later handoff can nominate an earlier original for publication.
+            catalogue = root / FINDINGS_STATE_REF
+            published = read_json(root, FINDINGS_STATE_REF)["publications"] if catalogue.is_file() else ()
+            if not any(row["source_ref"] == source and row["verification_ref"] == receipt for row in published):
+                raise ValueError("the base has no committed nomination or checked publication")
+        record = read_json(root, receipt)
+        check_finding_record(root, source, target["contract_id"], record)
+        verdict = record["verdict"]
+        if verdict["stage_status"] != "PASS" or verdict.get("reuse_authorized") is not True:
+            raise ValueError("the base finding has no independent reusable PASS")
+        summary = verdict.get("summary") or "Consult the receipt for the exact checked conditions."
+    else:
+        raise ValueError("select an independently checked base original, or dispatch ordinary Research")
+    return {"source": original, "receipt": binding(root, receipt), "summary": summary}
+
+
 def check_finding_record(
     root: Path, draft_ref: str, target_id: str, record: dict
 ) -> None:
@@ -488,6 +542,9 @@ def load_application_review(root: Path, app: dict) -> dict | None:
         check_binding(root, record["review_binding"])
     for row in (*request["manuscript_bindings"], *item.get("premise_evidence", ())):
         check_binding(root, row)
+    for row in record["dependency_bindings"]:
+        if row.get("kind") == "SHARED_MANUSCRIPT_PREMISE":
+            check_binding(root, row)
     if prior := request.get("prior_review"):
         check_binding(root, prior)
         check_finding_record(
@@ -537,10 +594,15 @@ def application_review_identity(app: dict) -> str:
     )
 
 
-def application_source_error(ref: str) -> str:
+def application_source_error(ref: str, *, commissioned: bool = False) -> str:
     if is_rci_critic_material(ref):
         return "RCI Critic material cannot be an application argument or premise"
     path = Path(ref)
+    if commissioned and path.parent.name.removeprefix("round").isdigit() and path.name in {
+        "progress_snapshot.json", "director_decision.json", "research_delta.json", "reporter_result.json",
+        "reporter_request.json", "route_relations.json", "memory_commit.json",
+    }:
+        return "cite the underlying mathematical source rather than a scheduling or progress record"
     if (
         ref.startswith(("memory/", "results/"))
         or {"state", "assignment"}.intersection(path.parts)
@@ -590,7 +652,7 @@ def prepare_delta_payload(
     if (
         not isinstance(attempt, dict)
         or set(attempt) != {"outcome", "obstacle_ref", "reopen_condition_ref"}
-        or attempt["outcome"] not in OUTCOMES
+        or attempt["outcome"] not in (OUTCOMES | {"MANUSCRIPT_DELIVERED"})
     ):
         raise ValueError("invalid attempt record; authors cannot grant acceptance")
     for k in ("obstacle_ref", "reopen_condition_ref"):

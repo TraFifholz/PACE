@@ -2,7 +2,7 @@
 
 [Home](../README.md)
 
-The single included [quickstart](quickstart/README.md) proves that the square of an even integer is divisible by four. This input completed the full workflow with a `PASS` verdict during release validation; run artifacts are not bundled.
+The single included [quickstart](quickstart/README.md) proves that the square of an even integer is divisible by four.
 
 First complete [installation](../docs/installation.md): obtain `main`, install PACE, configure Codex, and run `pace doctor`. This proof-mode example needs no TeX or Poppler. PDF tools and `pace doctor --pdf` are needed for research-mode paper delivery or explicitly requested manuscripts. Commands assume the repository root and an active installation of PACE.
 

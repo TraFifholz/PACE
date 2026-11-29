@@ -85,11 +85,14 @@ def relocate_links(
     destination: Path,
     *,
     resolve: Callable[[Path], tuple[Path, str] | None] | None = None,
+    visit_reference: Callable[[str], None] | None = None,
 ) -> str:
     """Rebase ordinary Markdown file links without editing code or equations."""
 
     def link(match: re.Match) -> str:
-        if match["code"]:
+        if match["code"] or match.lastgroup == "bare":
+            if visit_reference is not None:
+                visit_reference(match[0][1:-1] if match["code"] else match[0])
             return match[0]
         prefix = match["inline_prefix"] or match["reference_prefix"]
         raw = match["inline_target"] or match["reference_target"]
@@ -121,18 +124,59 @@ def relocate_links(
 
     # Reports use ordinary inline links and reference links. Code examples are
     # literal text. Match whole links before inline code inside their labels.
-    token = re.compile(
+    pattern = (
         r"(?P<code>`[^`\n]+`)"
         r"|(?P<inline_prefix>!?\[(?P<label>[^\]\n]*)\]\([ \t]*)"
         r"(?P<inline_target><[^>\n]+>|[^\s)]+)(?P<inline_suffix>[^\n)]*\))"
         r"|(?P<reference_prefix>^\s*\[[^\]\n]+\]:\s*)"
-        r"(?P<reference_target><[^>\n]+>|\S+)(?P<reference_suffix>[^\n]*)",
-        re.MULTILINE,
+        r"(?P<reference_target><[^>\n]+>|\S+)(?P<reference_suffix>[^\n]*)"
     )
+    if visit_reference is not None:
+        # A literal run-root citation in prose, including Chinese punctuation.
+        pattern += (
+            r"|(?P<bare>(?<![\w./:?=%&#-])work/[^\s`<>]*?\.md)"
+            r"(?=$|[\s#),;:!?，。；、：）’”\]]|\.(?:\s|$))"
+        )
+    token = re.compile(pattern, re.MULTILINE)
     parts = re.split(r"(```[^\n]*\n[\s\S]*?```|~~~[^\n]*\n[\s\S]*?~~~)", body)
     for index in range(0, len(parts), 2):
         parts[index] = token.sub(link, parts[index])
     return "".join(parts)
+
+
+def cited_manuscripts(
+    root: Path, draft_ref: str, originals: Iterable[str], *, declared: Iterable[str] = ()
+) -> list[str]:
+    """Resolve direct citations only against the Host's list of mathematical originals."""
+    from pace.contracts.research.memory import public_file
+
+    candidates = {
+        ref for ref in originals if ref != draft_ref and Path(ref).suffix == ".md"
+        and not is_rci_critic_material(ref)
+    }
+    if not candidates:
+        return []
+    draft = root / draft_ref
+    names = {os.path.relpath(root / ref, draft.parent): ref for ref in candidates}
+    names.update({ref: ref for ref in candidates})
+    cited = dict.fromkeys(ref for ref in declared if ref in candidates)
+
+    def inline(value):
+        ref = names.get(value.partition("#")[0].removeprefix("./"))
+        if ref:
+            cited[ref] = None
+
+    def linked(path):
+        if path.is_relative_to(root) and (ref := path.relative_to(root).as_posix()) in candidates:
+            cited[ref] = None
+        elif path.is_relative_to(draft.parent):
+            inline(path.relative_to(draft.parent).as_posix())
+        return path, ""
+
+    relocate_links(draft.read_text(encoding="utf-8"), draft, draft, resolve=linked, visit_reference=inline)
+    for ref in cited:
+        public_file(root, ref)
+    return list(cited)
 
 
 def publish_finding(
@@ -274,14 +318,29 @@ def write_dependency_manifest(
     output_ref: str,
     target_contract_id: str,
     selected_dependencies: Iterable[str] = (),
+    pin_versions: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Index exact finding sources and receipts without inventing proof authority."""
 
-    entries = []
+    ref = str(Path(output_ref).with_name("dependency_manifest.json"))
     selected = set(selected_dependencies)
-    for row in finding_entries(workdir) if selected else ():
-        if not {row["source_ref"], row["verification_ref"], row["ref"]} & selected:
-            continue
+    if pin_versions and (workdir / ref).is_file():
+        # The caller has already validated the frozen input bindings. Reuse the
+        # exact selection even if a stable finding now points at a newer version.
+        saved = _read_state(workdir / ref, {})
+        if saved["target_contract_id"] != target_contract_id:
+            raise ValueError("dependency manifest belongs to another target")
+        return ref, saved["entries"]
+    if pin_versions:
+        # Another round can publish an update between dispatch and assembly.
+        history = _read_state(workdir / FINDINGS_STATE_REF, {"publications": []})
+        rows = [row for row in history["publications"] if row["finding_id"]
+                and {row["source_ref"], row["verification_ref"]} <= selected]
+    else:
+        rows = [row for row in finding_entries(workdir)
+                if {row["source_ref"], row["verification_ref"], row["ref"]} & selected] if selected else []
+    entries = []
+    for row in rows:
         source = workdir / row["source_ref"]
         body = source.read_bytes()
         entries.append(
@@ -296,7 +355,6 @@ def write_dependency_manifest(
                 ).hexdigest(),
             }
         )
-    ref = str(Path(output_ref).with_name("dependency_manifest.json"))
     _write_json_atomic(
         workdir / ref, {"target_contract_id": target_contract_id, "entries": entries}
     )

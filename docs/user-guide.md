@@ -160,7 +160,7 @@ An RCI assignment states the fixed question, the one gap to address and its retu
 
 ## Research memory and task context
 
-New turns record `research_memory_version=1` and `research_delta_owner=reporter`. Each task freezes required inputs,
+Each research task freezes its required inputs,
 on-demand archives and its route version under `roundN/assignment/`. Resume checks
 those versions before continuing; later route edits do not change saved inputs.
 Director can dispatch a clear next task under the root target or a registered
@@ -191,8 +191,10 @@ its direct premises and the next task. Stopping criteria are optional.
 For `standard`, an auxiliary lemma can be used provisionally in the next
 proof. The Host queues applications for open target requirements,
 or for assigned obligations in a specific `REASSESS` dispatch. Other proposed
-uses remain in the original handoff. An independently useful standalone paper
-result or an explicit request for a manuscript check can still be nominated.
+uses remain in the original handoff. In new standard research turns, request an
+immediate manuscript check when a route decision depends on the claim, another
+step needs independent authorization to reuse it, or the user requested review.
+Other intermediate results remain available in the original for later work.
 The Auditor focuses on coverage and can return a documented structural failure
 to the author. The Kernel then checks the revised candidate before acceptance.
 On new standard turns its mathematical receipt contains the verdict, a short
@@ -211,13 +213,18 @@ judges each use under its own premises. Auditor and Kernel both review the
 whole candidate after a completed audit, including an audit that finds a gap.
 Both variants reuse the decisions already completed for the same bound scope.
 
-After each successful outer Research, Prover or RCI task, Reporter reads the
-saved handoff and direct dependencies once. It returns a short summary and a
-structured delta; the Host writes `roundN/progress.md` and
-`roundN/research_delta.json`. Reporter does not write proofs, retrieve sources,
+In new standard research turns, Planner records changed obligations and their dependencies.
+The Host fills in the assigned route and branch. A shared statement and scope passage needs one locator.
+RCI sends a finished mechanism for independent review with `SUBMIT_MECHANISM`; a proposal that
+still needs mathematical feedback goes to Critic. Prover hands over one candidate with a
+dependency manifest pinned at dispatch. A later catalogue update preserves the selected original and verification receipt on resume. Auditor classifies its target coverage as complete, permitted
+partial, or insufficient. Kernel independently decides mathematical validity and publication.
+
+Each completed Research, Prover or RCI handoff produces `roundN/progress.md` and
+`roundN/research_delta.json`. In new standard research turns the Host records an ordinary single Research manuscript directly. Its delivery alone gives no mathematical progress credit. On a work order, Director can specify the exact obligation and premise files for an independent check in `review_uses`. With a unique original, the Host queues that check, including a self-contained use with an explicit empty premise list. Reporter identifies the original or dependencies when their correspondence is unclear. Whole candidates go through Auditor and Kernel first. Reporter does not write proofs, retrieve sources,
 or authorize acceptance. Intermediate derivations can inform the next task as
-provisional evidence. Reporter nominates independently useful complete results
-and applications ready to close a registered obligation. The finding verifier
+provisional evidence. Reporter identifies any manuscript that needs independent
+review now and any established application to an eligible obligation. The finding verifier
 reads the original and its direct evidence, gives a separate verdict for each
 proposed use, and returns concise reasons. The Host records exact versions and
 projects the readable review for a compact receipt. A cited current finding is resolved to its original
@@ -229,13 +236,28 @@ retry uses its saved evidence and preserves the application decisions. RCI
 subphases do not each call Reporter. Planner writes `route_relations.json`
 for dependency changes. In a local revision it can declare
 `relations_unchanged` in the patch so the Host records an empty change.
+In new standard research turns, a scoped application brings its original argument
+and verdict into the next Research task. Earlier premises, the full review and
+related Critic derivations remain available on demand. A reassessment includes
+the underlying evidence again. RCI can hand back the original mechanism,
+closure argument or a single new manuscript directly. A Mechanism Critic handoff
+records the next step and decisive reason. New calculations or counterexamples
+remain available to later authors by reference. Independent review uses the
+author's submitted argument.
+
+For a local improvement of one independently accepted original, Director can
+assign Research a `STRENGTHEN` task. Its single `change_refs` entry fixes the
+exact base version. Research writes the new claim, changed conditions and proof
+of the bridge to that base. The verifier independently judges the addendum and
+each proposed use, with the base and its receipt available on demand. A combined
+construction or whole-target replacement follows the Prover, Auditor and Kernel path.
 Survey does not trigger this progress call.
 Proof mode also reports after each Prover handoff, before independent verification.
 Its progress receipt leaves applications empty: the existing whole-proof verifier
 checks the candidate, so no unused application-review queue is created.
 This short task is separate from explicit long-report and paper writing.
 
-`reporter_request.json` freezes its input references and versions;
+When Reporter is called, `reporter_request.json` freezes its input references and versions;
 `reporter_result.json` saves the accepted receipt before projections are written.
 If Reporter is interrupted, resume keeps the completed author and finishes only
 the missing reporting step. Missing progress projections and the derived memory index are restored on resume,
@@ -243,6 +265,6 @@ including completed turns, without a model call. Changed original evidence, the 
 as a version conflict. Navigation snapshots cannot serve as mathematical premises. Parallel tasks have separate receipts; only their parent
 updates shared memory. `memory/README.md` links the latest task progress.
 
-Resume older runs that assigned deltas to mathematical authors with their original PACE runtime.
+Use the original PACE version to resume a turn with a retired research handoff protocol. Current standard research accepts Reporter nominations from the assigned mathematical manuscripts. Control files and Critic notes can never be nominated for independent review.
 
 Planner can mark an unused route obligation `DEFERRED` or `SUPERSEDED`, with its reason in the route manuscript. This does not retract historical evidence. Splitting a task retains its ancestor obligations for obstacle lookup and reassessment; local progress alone does not close the parent target.

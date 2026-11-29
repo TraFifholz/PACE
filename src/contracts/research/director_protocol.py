@@ -24,6 +24,7 @@ MEMORY_DIRECTOR_FIELDS = {
     "archive_refs",
     "next_step_kind",
     "change_refs",
+    "review_uses",
 }
 NEXT_STEP_KINDS = {"INITIAL_PLAN", "CONTINUE", "APPLY_EXISTING", "REPLAN", "REASSESS"}
 DIRECTOR_ACTIONS = frozenset({"DISPATCH", "STOP"})
@@ -100,6 +101,7 @@ class DirectorDecision:
     next_step_kind: str = ""
     change_refs: tuple[str, ...] = ()
     stop_reason: str = ""
+    review_uses: tuple[tuple[str, tuple[str, ...] | None], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         value = {
@@ -123,6 +125,9 @@ class DirectorDecision:
                 next_step_kind=self.next_step_kind,
                 change_refs=list(self.change_refs),
             )
+        if self.review_uses:
+            value["review_uses"] = [{"obligation_id": ident, **({"premise_refs": list(refs)} if refs is not None else {})}
+                                    for ident, refs in self.review_uses]
         if self.stop_reason:
             value["stop_reason"] = self.stop_reason
         return value
@@ -148,7 +153,8 @@ class DirectorProtocolError(ValueError):
 
 
 def director_decision_schema(
-    *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False
+    *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
+    standard: bool = False,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
 
@@ -211,9 +217,16 @@ def director_decision_schema(
             "obligation_ids": STRING_LIST,
             "branch_id": STRING,
             "archive_refs": STRING_LIST,
-            "next_step_kind": {**STRING, "enum": ["", *sorted(NEXT_STEP_KINDS)]},
+            "next_step_kind": {**STRING, "enum": ["", *sorted(NEXT_STEP_KINDS), *(["STRENGTHEN"] if standard else [])]},
             "change_refs": STRING_LIST,
         }
+        if standard:
+            use = closed_object({"obligation_id": STRING, "premise_refs": STRING_LIST})
+            use["required"] = ["obligation_id"]
+            fields["review_uses"] = {
+                "type": "array", "items": use,
+                "description": "Optional independent checks on the assigned original. List each requested obligation and its exact premises. An empty premise list means a self-contained argument. Omit premise_refs if the premises need identification.",
+            }
         schema["properties"].update(fields)
         companion_fields = schema["properties"]["parallel_tasks"]["items"]["properties"]
         companion_fields.update(fields)
@@ -344,6 +357,7 @@ def parse_director_decision(
         archive_refs=read("archive_refs", _string_tuple, []),
         next_step_kind=read("next_step_kind", _text, ""),
         change_refs=read("change_refs", _string_tuple, []),
+        review_uses=read("review_uses", _review_uses, []),
         stop_reason=read("stop_reason", _text, ""),
         research_operation=read("research_operation", _text, ""),
         research_problem_ref=read("research_problem_ref", _text, ""),
@@ -386,6 +400,7 @@ def _decision_errors(decision: DirectorDecision):
             "archive_refs",
             "next_step_kind",
             "change_refs",
+            "review_uses",
             "research_operation",
             "research_problem_ref",
         ):
@@ -399,8 +414,18 @@ def _decision_errors(decision: DirectorDecision):
         yield DirectorProtocolError("unsupported Director action", field="action")
         return
 
+    if decision.review_uses and (decision.agent_id not in {"research", "rci", "prover"}
+                                 or any(i not in decision.obligation_ids for i, _ in decision.review_uses)):
+        yield DirectorProtocolError("Bind review uses to assigned mathematical obligations.", field="review_uses")
+
     if decision.next_step_kind:
-        if decision.next_step_kind not in NEXT_STEP_KINDS:
+        if decision.next_step_kind == "STRENGTHEN":
+            if decision.agent_id != "research" or len(decision.change_refs) != 1:
+                yield DirectorProtocolError(
+                    "STRENGTHEN needs Research and one checked base original in change_refs. Put other evidence in input_refs.",
+                    field="next_step_kind", related_fields=("agent_id", "change_refs"),
+                )
+        elif decision.next_step_kind not in NEXT_STEP_KINDS:
             yield DirectorProtocolError(
                 "unsupported next_step_kind", field="next_step_kind"
             )
@@ -530,9 +555,18 @@ def director_reference_errors(
     checked = {}
     for index, task in enumerate((decision, *decision.parallel_tasks)):
         prefix = "" if index == 0 else f"parallel_tasks/{index - 1}/"
+        if task.next_step_kind == "STRENGTHEN" and len(task.change_refs) == 1:
+            from pace.contracts.research.memory import strengthening_base
+            try:
+                strengthening_base(root, task.change_refs[0])
+            except (ValueError, KeyError, OSError) as exc:
+                yield DirectorProtocolError(str(exc), field=prefix + "change_refs",
+                                            related_fields=(prefix + "next_step_kind",))
         if require_bindings or task.next_step_kind:
-            for field in ("input_refs", "archive_refs", "change_refs"):
-                for ref in getattr(task, field):
+            selections = [(field, getattr(task, field)) for field in ("input_refs", "archive_refs", "change_refs")]
+            selections.extend(("review_uses", refs) for _, refs in task.review_uses if refs is not None)
+            for field, refs in selections:
+                for ref in refs:
                     if ref not in checked:
                         try:
                             check_source_ownership(root, binding(root, ref))
@@ -582,6 +616,23 @@ def _text(value: Any, field: str) -> str:
     if not isinstance(value, str):
         raise DirectorProtocolError(f"{field} must be a string", field=field)
     return value
+
+
+def _review_uses(value, field):
+    from pace.contracts.research.memory import application_source_error
+
+    if not isinstance(value, list):
+        raise DirectorProtocolError("Expected a list of requested uses.", field=field)
+    uses = []
+    for row in value:
+        if not isinstance(row, dict) or "obligation_id" not in row or set(row) - {"obligation_id", "premise_refs"}:
+            raise DirectorProtocolError("Each use needs its obligation and may name its premises.", field=field)
+        ident = _text(row["obligation_id"], field)
+        refs = _string_tuple(row["premise_refs"], field) if "premise_refs" in row else None
+        if not ident or any(application_source_error(ref, commissioned=True) for ref in refs or ()):
+            raise DirectorProtocolError("Use an assigned obligation and immutable mathematical premises.", field=field)
+        uses.append((ident, refs))
+    return tuple(dict.fromkeys(uses))
 
 
 def _string_tuple(value: Any, field: str) -> tuple[str, ...]:

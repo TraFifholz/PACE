@@ -16,6 +16,13 @@ are different states. State which is actually recorded. Missing evidence stays
 missing. Repeated unchanged attempts should be described honestly, not relabeled
 as progress or as a counterexample to the original conjecture.
 
+For every research-mode handoff, including RCI and a Prover candidate, pass
+a documented question to Director in the existing summary if it could improve
+the original conclusion. Name the condition or bound, the first concrete test,
+and the original manuscript path and section or equation. Distinguish work
+still within the request from optional extensions. If only extensions remain,
+say so. Do not invent a lead, evaluate the proof again, or add receipt fields.
+
 For a Research handoff in research mode, preserve an observation that changes
 the next mathematical question when the author documented one. In the existing
 summary, identify the calculation and its location, what it revealed within

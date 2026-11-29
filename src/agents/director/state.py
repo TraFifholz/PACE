@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -114,6 +114,7 @@ class DirectorLedState:
     pending_verifier_request_ref: str = ""
     last_assignment_ref: str = ""
     completed_result_refs: tuple[str, ...] = ()
+    accepted_candidate_refs: tuple[str, ...] = ()
     last_directive_ref: str = ""
     last_composer_manifest_ref: str = ""
     last_specialist_result_ref: str = ""
@@ -166,7 +167,7 @@ class DirectorLedState:
                 raise ValueError(
                     f"Director-led {field_name} must not be whitespace-only"
                 )
-        for field_name in ("completed_result_refs",):
+        for field_name in ("completed_result_refs", "accepted_candidate_refs"):
             values = getattr(self, field_name)
             if not isinstance(values, tuple) or any(
                 not isinstance(item, str) or not item.strip() for item in values
@@ -176,6 +177,8 @@ class DirectorLedState:
                 )
             if len(set(values)) != len(values):
                 raise ValueError(f"{field_name} must be unique")
+        if not set(self.accepted_candidate_refs).issubset(self.completed_result_refs):
+            raise ValueError("accepted candidates must be committed result references")
         if bool(self.last_batch_result_ref) != bool(self.last_batch_result_sha256):
             raise ValueError("batch result requires both path and digest")
         if self.phase not in DIRECTOR_LED_PHASES:
@@ -299,6 +302,14 @@ class DirectorLedState:
                 "last verification ref requires a committed specialist result"
             )
 
+    def end_search(self, reason: str, **changes: Any) -> DirectorLedState:
+        """Close scheduling while retaining the latest independently accepted candidate."""
+        passed = bool(self.accepted_candidate_refs)
+        return replace(
+            self, phase="STOPPED" if reason == "DIRECTOR_STOP" and not passed else "FINALIZE",
+            terminal_result="PASS" if passed else "FAILED", stop_reason=reason, **changes,
+        )
+
     def to_json(self) -> dict[str, Any]:
         return {
             "schema_version": DIRECTOR_LED_STATE_SCHEMA_VERSION,
@@ -313,6 +324,8 @@ class DirectorLedState:
             "pending_verifier_request_ref": self.pending_verifier_request_ref,
             "last_assignment_ref": self.last_assignment_ref,
             "completed_result_refs": list(self.completed_result_refs),
+            **({"accepted_candidate_refs": list(self.accepted_candidate_refs)}
+               if self.accepted_candidate_refs else {}),
             "last_directive_ref": self.last_directive_ref,
             "last_composer_manifest_ref": self.last_composer_manifest_ref,
             "last_specialist_result_ref": self.last_specialist_result_ref,
@@ -336,7 +349,7 @@ class DirectorLedState:
         if not isinstance(value, Mapping):
             raise DirectorLedEngineError("Director-led state must be a JSON object")
         if (
-            set(value).difference({"last_batch_result_ref", "last_batch_result_sha256"})
+            set(value).difference({"last_batch_result_ref", "last_batch_result_sha256", "accepted_candidate_refs"})
             != DIRECTOR_LED_STATE_FIELDS
         ):
             missing = sorted(DIRECTOR_LED_STATE_FIELDS.difference(value))
@@ -385,6 +398,9 @@ class DirectorLedState:
                     value.get("last_assignment_ref", ""), "last_assignment_ref"
                 ),
                 completed_result_refs=refs,
+                accepted_candidate_refs=_string_tuple(
+                    value.get("accepted_candidate_refs", []), "accepted_candidate_refs", json_list=True
+                ),
                 last_directive_ref=_string_value(
                     value.get("last_directive_ref", ""), "last_directive_ref"
                 ),

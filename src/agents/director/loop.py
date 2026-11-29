@@ -97,12 +97,12 @@ class DirectorLedEngine(AssignmentExecutor):
             specialists=specialists,
             target_contract_id=target_contract_id,
             verifier=verifier,
+            max_rounds=max_rounds,
             reporter=reporter,
             commit_memory=commit_memory,
         )
         self.director = director
         self.max_proof_states = max_proof_states
-        self.max_rounds = max_rounds
         self.on_round_committed = on_round_committed
         self.review_findings = review_findings
         self.commit_results_callback = commit_results
@@ -222,12 +222,7 @@ class DirectorLedEngine(AssignmentExecutor):
             if self.max_rounds is not None and state.round_index >= self.max_rounds:
                 reason = "RESEARCH_ROUND_LIMIT_REACHED"
             if reason:
-                state = self._replace_state(
-                    state,
-                    phase="FINALIZE",
-                    stop_reason=reason,
-                    terminal_result="FAILED",
-                )
+                state = state.end_search(reason)
                 self._persist_state(state)
                 if state.round_index == 0:
                     self._commit_round_evidence(state, trigger="final-findings")
@@ -255,7 +250,10 @@ class DirectorLedEngine(AssignmentExecutor):
             return
         try:
             self._publish_round_progress(state)
-            if state.terminal_result == "PASS":
+            if state.terminal_result == "PASS" and not (
+                state.accepted_candidate_refs and state.stop_reason == "USER_REQUESTED_FINALIZATION"
+            ):
+                # User finalization can arrive before a later handoff's evidence is committed.
                 # The accepted literal target and Kernel publication decision own
                 # terminal delivery; optional route certificates stay unauthorised.
                 clear_delivery_pause(self.workdir)
@@ -271,12 +269,14 @@ class DirectorLedEngine(AssignmentExecutor):
                         "Finding verification is incomplete; resume the saved task"
                     )
             if self.commit_results_callback is not None:
+                current_results = {member[1] for member in self._committed_round_members(state)}
                 self.commit_results_callback(
                     workdir=self.workdir,
                     completed_result_refs=state.completed_result_refs,
-                    accepted_candidate_ref=state.candidate_ref
-                    if state.terminal_result == "PASS"
-                    else "",
+                    accepted_candidate_refs=tuple(
+                        candidate for candidate in state.accepted_candidate_refs
+                        if str(Path(candidate).with_name("agent_result.json")) in current_results
+                    ),
                 )
         except Exception as exc:
             pause_delivery(
@@ -579,6 +579,12 @@ class DirectorLedEngine(AssignmentExecutor):
                     proof_states_remaining=proof_states_remaining,
                     research_rounds_remaining=research_rounds_remaining,
                 )
+                if state.accepted_candidate_refs:
+                    candidate = state.accepted_candidate_refs[-1]
+                    inputs["accepted_candidate_ref"] = candidate
+                    for ref in (candidate, str(Path(candidate).with_name("progress.md"))):
+                        if ref not in inputs["required_refs"] and ref not in inputs["archive_refs"]:
+                            inputs["archive_refs"].append(ref)
                 if saved_inputs is not None:
                     # Cost events may have advanced. Evidence and permissions stay
                     # bound to the original target, route, obligations and sources.
@@ -679,51 +685,54 @@ class DirectorLedEngine(AssignmentExecutor):
                     round_index=round_index,
                 )
                 return run_batch(self, state, control_context=control_context)
-            if decision.action is DirectorAction.DISPATCH:
-                self._check_task_budget((decision,), state)
-            if decision.action is DirectorAction.DISPATCH:
-                assignment_ref = self._round_ref(round_index, "assignment/task.json")
-                output_ref = self._default_output_ref(decision.agent_id, round_index)
-                if recovering and (self.workdir / assignment_ref).is_file():
-                    _validate_assignment(
-                        _read_json(self.workdir / assignment_ref),
-                        decision=decision,
-                        assignment_ref=assignment_ref,
-                        directive_ref=directive_ref,
-                        round_index=round_index,
-                        expected_output_ref=output_ref,
-                        expected_input_refs=self._assignment_input_refs(
-                            decision, round_index
-                        ),
-                    )
-                _write_json(
-                    self.workdir / assignment_ref,
-                    {
-                        "schema_version": DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION,
-                        "round_index": round_index,
-                        "agent_id": decision.agent_id,
-                        "prompt_brief": decision.prompt_brief,
-                        "input_refs": list(
-                            self._assignment_input_refs(decision, round_index)
-                        ),
-                        "output_ref": output_ref,
-                        "director_decision_ref": directive_ref,
-                        **self._context_binding(round_index),
-                    },
+            if decision.action is DirectorAction.STOP:
+                state = state.end_search(
+                    "DIRECTOR_STOP", round_index=round_index, last_directive_ref=directive_ref,
+                    last_assignment_ref="", last_specialist_result_ref="",
+                    last_composer_manifest_ref="", last_verification_ref="", candidate_ref="",
+                    last_batch_result_ref="", last_batch_result_sha256="",
                 )
-            else:
-                assignment_ref = ""
+                self._persist_state(state)
+                publish_progress(self.workdir, task_id=f"round-{round_index:04d}-director",
+                                 stage="director", status="completed", round_index=round_index)
+                return state
+            self._check_task_budget((decision,), state)
+            assignment_ref = self._round_ref(round_index, "assignment/task.json")
+            output_ref = self._default_output_ref(decision.agent_id, round_index)
+            if recovering and (self.workdir / assignment_ref).is_file():
+                _validate_assignment(
+                    _read_json(self.workdir / assignment_ref),
+                    decision=decision,
+                    assignment_ref=assignment_ref,
+                    directive_ref=directive_ref,
+                    round_index=round_index,
+                    expected_output_ref=output_ref,
+                    expected_input_refs=self._assignment_input_refs(
+                        decision, round_index
+                    ),
+                )
+            _write_json(
+                self.workdir / assignment_ref,
+                {
+                    "schema_version": DIRECTOR_LED_ASSIGNMENT_SCHEMA_VERSION,
+                    "round_index": round_index,
+                    "agent_id": decision.agent_id,
+                    "prompt_brief": decision.prompt_brief,
+                    "input_refs": list(
+                        self._assignment_input_refs(decision, round_index)
+                    ),
+                    "output_ref": output_ref,
+                    "director_decision_ref": directive_ref,
+                    **self._context_binding(round_index),
+                },
+            )
             state = self._replace_state(
                 state,
                 round_index=round_index,
                 proof_states_used=state.proof_states_used
                 + self._proof_state_cost(decision, state),
-                phase="PENDING_SPECIALIST"
-                if decision.action is DirectorAction.DISPATCH
-                else "STOPPED",
-                pending_dispatch_ref=directive_ref
-                if decision.action is DirectorAction.DISPATCH
-                else "",
+                phase="PENDING_SPECIALIST",
+                pending_dispatch_ref=directive_ref,
                 pending_prompt_ref="",
                 pending_assignment_ref=assignment_ref,
                 pending_verifier_request_ref="",
@@ -736,22 +745,12 @@ class DirectorLedEngine(AssignmentExecutor):
                 last_verification_ref="",
                 diagnostics_ref="",
                 candidate_ref="",
-                stop_reason=""
-                if decision.action is DirectorAction.DISPATCH
-                else "DIRECTOR_STOP",
-                terminal_result=""
-                if decision.action is DirectorAction.DISPATCH
-                else "FAILED",
+                stop_reason="",
+                terminal_result="",
             )
             self._persist_state(state)
         except DirectorBudgetExhausted:
-            state = self._replace_state(
-                state,
-                round_index=round_index,
-                phase="FINALIZE",
-                stop_reason="PROOF_STATE_BUDGET_EXHAUSTED",
-                terminal_result="FAILED",
-            )
+            state = state.end_search("PROOF_STATE_BUDGET_EXHAUSTED", round_index=round_index)
             self._persist_state(state)
             publish_progress(
                 self.workdir,
@@ -766,16 +765,6 @@ class DirectorLedEngine(AssignmentExecutor):
             return self._fail_round(
                 state, max(state.round_index, round_index), "DIRECTOR", exc
             )
-        if decision.action is DirectorAction.STOP:
-            publish_progress(
-                self.workdir,
-                task_id=f"round-{round_index:04d}-director",
-                stage="director",
-                status="completed",
-                round_index=round_index,
-            )
-            return state
-
         publish_progress(
             self.workdir,
             task_id=f"round-{round_index:04d}-director",

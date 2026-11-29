@@ -13,10 +13,10 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from pace.agents.prompt_composer import compose_prompt
 from pace.artifacts.workspace import (
     _write_json_atomic,
     _write_text_atomic,
@@ -27,6 +27,7 @@ from pace.artifacts.workspace import (
 from pace.contracts.research.memory import binding as memory_binding
 from pace.contracts.research.memory import (
     check_binding,
+    read_json,
     enabled,
     repair_route_references,
 )
@@ -75,29 +76,16 @@ def build_default_specialist_handlers(
     *,
     llm: Any,
     workdir: Path,
-    output_ref_factory: Callable[[str, int], str] | None = None,
+    survey_llm: Any,
 ) -> dict[str, Callable[..., dict[str, Any]]]:
-    """Build Host-owned handlers from the single dispatchable agent registry.
+    from pace.agents.rci.assignment import build_rci_handler
 
-    ``output_ref_factory`` may be supplied by the engine to bind its round
-    artifact layout.  The default layout is deterministic and remains below
-    ``work/<current-turn>/roundN``.
-    """
-
-    root = Path(workdir)
-    handlers: dict[str, Callable[..., dict[str, Any]]] = {}
-    for agent_id in sorted(DISPATCHABLE_AGENT_IDS):
-        if agent_id == "rci":
-            from pace.agents.rci.assignment import build_rci_handler
-
-            handlers[agent_id] = build_rci_handler(llm=llm, workdir=root)
-            continue
-        handlers[agent_id] = _handler_for(
-            llm=llm,
-            workdir=root,
-            agent_id=agent_id,
-            output_ref_factory=output_ref_factory,
-        )
+    handlers = {
+        agent: partial(run_specialist, agent_id=agent, workdir=workdir,
+                       llm=survey_llm if agent == "survey" else llm)
+        for agent in DISPATCHABLE_AGENT_IDS if agent != "rci"
+    }
+    handlers["rci"] = build_rci_handler(llm=llm, workdir=workdir)
     return handlers
 
 
@@ -111,31 +99,6 @@ def specialist_module(agent_id: str):
         "research": research,
         "prover": prover,
     }[agent_id]
-
-
-def build_specialist_prompt_assembly(
-    *, workdir, decision, target_contract_id, output_ref, manifest_ref
-):
-    return specialist_module(decision.agent_id).build_prompt(
-        workdir=workdir,
-        decision=decision,
-        target_contract_id=target_contract_id,
-        output_ref=output_ref,
-        manifest_ref=manifest_ref,
-    )
-
-
-def build_default_composer() -> Callable[..., Any]:
-    """Return the production Prompt Composer adapter for Director assignments."""
-
-    def compose(**kwargs: Any) -> Any:
-        return compose_prompt(
-            workdir=Path(kwargs["workdir"]),
-            assembly=kwargs["assembly"],
-            input_refs=kwargs["input_refs"],
-        )
-
-    return compose
 
 
 def run_specialist(
@@ -220,13 +183,15 @@ def run_specialist(
         )
     metadata["output_ref"] = requested_ref
     from pace.agents.director.context import (
-        route_base,
         task_context,
         validate_research_delivery,
     )
 
     frozen = task_context(root, requested_ref)
     metadata["archive_refs"] = frozen.get("archive_refs", [])
+    from pace.runtime.prompts import standard_research
+
+    single_candidate = normalized_agent == "prover" and standard_research(root)
     sidecars = {
         "planner": ("route_relations.json", "revision.json", "memory_note.md"),
         "survey": ("source_manifest.json", "memory_note.md"),
@@ -236,7 +201,7 @@ def run_specialist(
         requested_ref,
         *(str(Path(requested_ref).with_name(name)) for name in sidecars.get(normalized_agent, ())),
     ]
-    metadata["output_dirs"] = [str((destination.parent / "findings").relative_to(root))]
+    metadata["output_dirs"] = [] if single_candidate else [str((destination.parent / "findings").relative_to(root))]
     if normalized_agent == "survey":
         metadata["output_dirs"].append(
             str((destination.parent / "sources").relative_to(root))
@@ -255,7 +220,7 @@ def run_specialist(
 
     call_name = f"director_led_{normalized_agent}_{max(1, int(round_index or 1)):02d}"
     memory_enabled = enabled(root)
-    base_ref = route_base(root, requested_ref) if normalized_agent == "planner" else ""
+    base_ref = read_json(root, frozen["route_context"]["ref"])["route"].get("ref", "") if frozen and normalized_agent == "planner" else ""
     patch = destination.with_name("revision.json")
     saved_revision = None
     rendered_revision = None
@@ -404,8 +369,9 @@ def run_specialist(
             destination.parent.relative_to(root) / "assignment/task.json"
         )
         relations_ref = str(Path(requested_ref).with_name("route_relations.json"))
+        defaults = {"route_ref": requested_ref, "branch_id": frozen["branch_id"]} if standard_research(root) else {}
         try:
-            repair_route_references(root, relations_ref)
+            repair_route_references(root, relations_ref, **defaults)
             validate_research_delivery(
                 root, result_stub, assignment_ref
             )
@@ -428,7 +394,7 @@ def run_specialist(
                     diagnostics=str(exc),
                     delivery=specialist_module(
                         normalized_agent
-                    ).build_delivery_instructions(root, requested_ref),
+                    ).build_delivery_instructions(root, requested_ref, frozen),
                 ),
                 workdir=root,
                 call_name=call_name + "_handoff_correction",
@@ -451,7 +417,7 @@ def run_specialist(
                 check_binding(
                     root, json.loads(author_delivery.read_text())["manuscript"]
                 )
-                repair_route_references(root, relations_ref)
+                repair_route_references(root, relations_ref, **defaults)
                 validate_research_delivery(
                     root, result_stub, assignment_ref
                 )
@@ -477,13 +443,13 @@ def run_specialist(
         deliverable_ref=requested_ref,
         response_ref=response_ref,
     ).to_json()
-    published = [
+    published = [] if single_candidate else [
         path.relative_to(root).as_posix()
         for path in sorted((destination.parent / "findings").glob("*.md"))
         if path.is_file()
     ]
     memory_draft = destination.with_name("memory_note.md")
-    if memory_draft.is_file():
+    if not single_candidate and memory_draft.is_file():
         published.append(memory_draft.relative_to(root).as_posix())
     if normalized_agent == "survey":
         result["external_retrieval_enabled"] = metadata["external_retrieval_enabled"]
@@ -531,38 +497,6 @@ def validate_specialist_output(path: Path, *, allow_json: bool = False) -> str:
     if isinstance(parsed, (dict, list)) and not allow_json:
         return "required specialist output cannot be a control JSON response"
     return ""
-
-
-def _handler_for(
-    *,
-    llm: Any,
-    workdir: Path,
-    agent_id: str,
-    output_ref_factory: Callable[[str, int], str] | None,
-) -> Callable[..., dict[str, Any]]:
-    def handler(**kwargs: Any) -> dict[str, Any]:
-        round_index = max(1, int(kwargs.get("round_index") or 1))
-        context = kwargs.get("context")
-        context_map = context if isinstance(context, Mapping) else {}
-        output_ref = (
-            output_ref_factory(agent_id, round_index)
-            if output_ref_factory is not None
-            else str(context_map.get("output_ref") or "")
-        )
-        return specialist_module(agent_id).run(
-            llm=llm,
-            workdir=workdir,
-            prompt=str(kwargs.get("prompt") or ""),
-            input_refs=kwargs["input_refs"],
-            round_index=round_index,
-            decision=kwargs.get("decision"),
-            context=context_map,
-            output_ref=output_ref,
-            prompt_ref=str(kwargs.get("prompt_ref") or ""),
-            on_accept=kwargs.get("on_accept"),
-        )
-
-    return handler
 
 
 def _commit_failure_result(

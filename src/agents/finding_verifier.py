@@ -152,6 +152,24 @@ def _verify_compact(
     )
     if host_publication:
         task = "Check each numbered application. The Host records publication NONE; omit the publication decision."
+    if not numbered:
+        task += " No numbered applications are assigned. Omit application_checks."
+    context = workdir / Path(draft_ref).parent / "assignment/context.json"
+    base = json.loads(context.read_text()).get("strengthening_base") if checked and context.is_file() else None
+    addendum = base is not None and base["source"]["ref"] in checked
+    if addendum:
+        from pace.artifacts.results import finding_entries
+
+        update_ref = next((entry["ref"] for entry in finding_entries(workdir)
+                           if entry["source_ref"] == base["source"]["ref"]
+                           and entry["verification_ref"] == base["receipt"]["ref"]), None)
+        task += (
+            "\nReview the new claim and each bridge from the checked base under its exact hypotheses. "
+            "Check all affected conclusions and parameter ranges. Treat an unsupported change as a gap. "
+            "This decision covers the addendum only; a complete replacement goes through Auditor and Kernel. "
+            + (f"UPDATE {update_ref} only if the addendum with its cited base covers that entire finding."
+               if update_ref else "Publish this addendum with CREATE or NONE.")
+        )
     if checked_statement:
         task += (
             "\nThe same manuscript has an accepted review. Use its checked statement and "
@@ -222,6 +240,13 @@ def _verify_compact(
         )
         schema["required"].append("application_checks")
 
+    def normalize_receipt(payload):
+        payload = _normalize_finding_publication(payload)
+        if not numbered and "application_checks" in payload:
+            # A standalone review has no scope to which these rows can bind.
+            return {key: value for key, value in payload.items() if key != "application_checks"}
+        return payload
+
     def validate(payload):
         errors = _validate_finding_receipt(
             {"publication": {"action": "NONE"}, **payload}
@@ -229,18 +254,27 @@ def _verify_compact(
             else payload
         )
         checks = payload.get("application_checks", [])
-        if not payload["summary"].strip() or any(
-            not row["reason"].strip() for row in checks
-        ):
+        publication_decision = payload.get("publication", {})
+        if (addendum and publication_decision.get("action") == "UPDATE"
+                and (not update_ref or publication_decision.get("finding_ref") != update_ref)):
+            errors.append({"reason_code": "addendum_cannot_replace_base", "json_pointer": "/publication",
+                           "message": "An addendum may update only its current standalone base finding; otherwise use CREATE or NONE."})
+        if not payload["summary"].strip():
             errors.append(
                 {
                     "reason_code": "missing_mathematical_reason",
                     "json_pointer": "/summary",
                 }
             )
-        if len(checks) != len(numbered) or {
-            row["application"] for row in checks
-        } != set(numbered):
+        for index, row in enumerate(checks):
+            if not row["reason"].strip():
+                errors.append(
+                    {
+                        "reason_code": "missing_mathematical_reason",
+                        "json_pointer": f"/application_checks/{index}/reason",
+                    }
+                )
+        if numbered and {row["application"] for row in checks} != set(numbered):
             errors.append(
                 {
                     "reason_code": "invalid_application_review",
@@ -327,7 +361,7 @@ def _verify_compact(
         ),
         input_refs=tuple(dict.fromkeys((draft_ref, *refs))),
         semantic_call_fn=semantic_call,
-        normalizer=_normalize_finding_publication,
+        normalizer=normalize_receipt,
         host_metadata={
             "agent_id": "finding_verifier",
             "round_index": round_index,

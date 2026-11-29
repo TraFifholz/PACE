@@ -123,6 +123,12 @@ def run_global_director(
         )
     )
 
+    if decision_inputs.get("accepted_candidate_ref"):
+        final_prompt += render_prompt_template(
+            "director/candidate_scope.md", workdir=workdir,
+            candidate_ref=decision_inputs["accepted_candidate_ref"],
+        )
+
     if memory_enabled:
         final_prompt += render_prompt_template(
             "director/memory_task.md", workdir=workdir, brief=decision_inputs["brief"]
@@ -159,8 +165,11 @@ def run_global_director(
         "director/budget.md", workdir=workdir, proof_states=proof_states, rounds=rounds
     )
 
+    from pace.runtime.prompts import standard_research
+
     schema = director_decision_schema(
-        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled
+        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled,
+        standard=standard_research(workdir),
     )
 
     def validate(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -191,6 +200,21 @@ def run_global_director(
                         related_fields=("prompt_brief", "input_refs", "rationale"),
                     )
                 )
+            accepted = decision_inputs.get("accepted_candidate_ref")
+            if accepted and any(task.agent_id == "prover" for task in (decision, *decision.parallel_tasks)):
+                previous_ref = Path(accepted).with_name("director_decision.json")
+                previous = json.loads((Path(workdir) / previous_ref).read_text())
+                for i, task in enumerate((decision, *decision.parallel_tasks)):
+                    if (task.agent_id == "prover" and _same_work_order(task, previous)
+                        and set(task.obligation_ids) == set(previous.get("obligation_ids", ()))
+                        and task.branch_id == previous.get("branch_id", "")):
+                        issues.append(DirectorProtocolError(
+                            "This exact Prover work order already passed. Dispatch a materially "
+                            "different task for the remaining gap, or STOP with its disposition.",
+                            field="parallel_tasks" if i else "action",
+                            related_fields=() if i else tuple(key for key in decision.to_json()
+                                    if key not in {"action", "parallel_tasks"}),
+                        ))
             if survey_remaining < MAX_SURVEY_CALLS:
                 for task, prefix in surveys:
                     repeated = _repeated_survey_assignment(Path(workdir), task)
@@ -203,9 +227,9 @@ def run_global_director(
                         issues.append(
                             DirectorProtocolError(
                                 repeat_note
-                                + "Identify the missing decisive primary-source passage and the "
-                                "research decision it blocks. If the originals are already "
-                                "available, use them for the next mathematical task.",
+                                + "Identify the missing decisive primary-source passage or another "
+                                "source need permitted by this turn's Survey guide, and the proof "
+                                "decision it could change. Reuse an available result when sufficient.",
                                 field=prefix + "rationale",
                                 related_fields=(
                                     prefix + "agent_id",
@@ -400,6 +424,7 @@ def run_global_director(
                     "branch_id",
                     "next_step_kind",
                     "change_refs",
+                    "review_uses",
                     "stop_reason",
                     "input_refs",
                     "archive_refs",
@@ -481,6 +506,14 @@ def run_global_director(
     )
 
 
+def _same_work_order(task, previous):
+    return (
+        task.prompt_brief.split() == previous["prompt_brief"].split()
+        and set(task.input_refs) == set(previous.get("input_refs", ()))
+        and set(task.change_refs) == set(previous.get("change_refs", ()))
+    )
+
+
 def _repeated_survey_assignment(root: Path, task) -> str:
     """An unchanged source request in the same turn provides no new lead."""
     for result_path in (root / work_ref(root)).glob("round*/agent_result.json"):
@@ -488,11 +521,7 @@ def _repeated_survey_assignment(root: Path, task) -> str:
             continue
         assignment = result_path.with_name("director_decision.json")
         previous = json.loads(assignment.read_text(encoding="utf-8"))
-        if (
-            task.prompt_brief.split() == previous["prompt_brief"].split()
-            and set(task.input_refs) == set(previous["input_refs"])
-            and set(task.change_refs) == set(previous.get("change_refs", ()))
-        ):
+        if _same_work_order(task, previous):
             return assignment.relative_to(root).as_posix()
     return ""
 
@@ -567,4 +596,6 @@ def build_instructions(*, workdir: Path, resources: Path) -> str:
         refs=("director/role.md", "shared/findings_identity.md"),
         project_skills=True,
     )
-    return append_skill_catalog(body, workdir=workdir)
+    from pace.runtime.prompts import standard_workflow
+
+    return append_skill_catalog(body, workdir=workdir, on_demand=standard_workflow(workdir))

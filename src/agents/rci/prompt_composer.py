@@ -3,7 +3,7 @@
 import json
 
 from pace.agents.prompt_composer import compose_instructions
-from pace.runtime.prompts import prompt_root, render_prompt_template
+from pace.runtime.prompts import standard_workflow, prompt_root, render_prompt_template
 
 from .roles import AUTHORS, RCI_SKILL_CORE_REF, resolve_skill_refs, role_binding
 
@@ -47,15 +47,19 @@ def build_instructions(*, phase: str, workdir) -> str:
 def build_prompt(
     *, workdir, task, actions, routing, input_refs, output_directory, findings_directory
 ) -> str:
+    if actions and standard_workflow(workdir):
+        routing_contract = "Choose the action that follows from the completed mathematical work."
+    elif actions:
+        routing_contract = render_prompt_template(
+            "rci/shared/routing_task.md", workdir=workdir, actions=repr(list(actions))
+        )
+    else:
+        routing_contract = "After writing the assigned Markdown, return an empty JSON object."
     return render_prompt_template(
         "rci/shared/task.md",
         workdir=workdir,
         task=task,
-        routing_contract=render_prompt_template(
-            "rci/shared/routing_task.md", workdir=workdir, actions=repr(list(actions))
-        )
-        if actions
-        else "After writing the assigned Markdown, return an empty JSON object.",
+        routing_contract=routing_contract,
         routing_identities=json.dumps(routing) if routing else "",
         input_refs="\n".join(
             f"- {kind}: `{ref}`" for kind, refs in input_refs.items() for ref in refs

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from pace.artifacts.workspace import _write_json_atomic, work_ref
-from pace.runtime.prompts import prompt_root, render_prompt_template
+from pace.runtime.prompts import prompt_root, render_prompt_template, standard_research
 
 PROMPT_ASSEMBLY_SCHEMA_VERSION = "prompt_assembly/v3"
 
@@ -191,13 +191,21 @@ def render_role_task(name: str, *, workdir: Path, **values: object) -> str:
 
 
 def delivery_instruction(
-    root: Path, output_ref: str, *, with_reporter: bool = False
+    root: Path, context: dict, *, with_reporter: bool = False
 ) -> str:
-    from pace.agents.director.context import task_context
-
-    if not task_context(root, output_ref):
+    if not context:
         return ""
     common = render_prompt_template("shared/delivery.md", workdir=root)
+    if with_reporter and context.get("direct_progress"):
+        delivery = common + "\n" + render_prompt_template("research/direct_progress.md", workdir=root)
+        if base := context.get("strengthening_base"):
+            delivery += (
+                f"\nWrite a scoped addendum to `{base['source']['ref']}` (checked in `{base['receipt']['ref']}`). "
+                "Name the exact base section and the new claim. Prove the change and its bridges: "
+                "which assumptions, estimates and downstream conclusions still hold or need repair? "
+                "Cite unchanged proofs. The addendum receives its own independent verdict."
+            )
+        return delivery
     if with_reporter:
         return render_prompt_template("shared/reporter_delivery.md", workdir=root, common=common)
     return common
@@ -268,16 +276,9 @@ def specialist_instructions(
             for path in sorted((resources / "shared/guides").glob("*.md"))
         )
     if shared:
-        refs.extend(
-            (
-                "shared/transport.md",
-                mode_ref,
-                "shared/output/files.md",
-                "shared/findings_identity.md",
-                "shared/output/findings.md",
-                "shared/output/memory.md",
-            )
-        )
+        refs.extend(("shared/transport.md", mode_ref, "shared/output/files.md"))
+        if role != "WHOLE_PROVER" or not standard_research(workdir):
+            refs.extend(("shared/findings_identity.md", "shared/output/findings.md", "shared/output/memory.md"))
     return compose_instructions(
         workdir=workdir,
         role=role,
@@ -298,17 +299,17 @@ def build_specialist_assembly(
     mode: str = "SPECIALIST",
     mode_ref: str = "shared/specialist.md",
     extra_refs: tuple[str, ...] = (),
+    frozen: dict,
     extra_task: str = "",
     extra_inputs: tuple[str, ...] = (),
     delivery_task: str = "",
     revision_ref: str = "",
 ) -> PromptAssembly:
     """Freeze common task structure using the policy supplied by its owning role."""
-    from pace.agents.director.context import task_context
     from pace.artifacts.results import FINDINGS_INDEX_REF
     from pace.runtime.prompts import skill_index_ref
 
-    frozen = task_context(workdir, output_ref)
+    single_candidate = decision.agent_id == "prover" and standard_research(workdir)
     inputs = (*decision.input_refs, *extra_inputs)
     catalog = skill_index_ref(workdir)
     methods = (catalog,) if catalog else ()
@@ -319,8 +320,7 @@ def build_specialist_assembly(
             mode_ref,
             "shared/transport.md",
             "shared/output/files.md",
-            "shared/findings_identity.md",
-            "shared/output/findings.md",
+            *(() if single_candidate else ("shared/findings_identity.md", "shared/output/findings.md")),
             *extra_refs,
         )
     )
@@ -342,39 +342,28 @@ def build_specialist_assembly(
         ),
         required_file_refs=(*inputs, *methods, *refs),
         prompt_seed=render_prompt_template(
-            "shared/specialist_task.md",
+            "prover/task.md" if single_candidate else "shared/specialist_task.md",
             workdir=workdir,
             objective=decision.prompt_brief,
             output_ref=revision_ref or output_ref,
-            revision_task=extra_task if revision_ref else "",
             dependency_task=extra_task if decision.agent_id == "prover" else "",
-            delivery=delivery_task,
-            archive=(
-                render_prompt_template(
-                    "shared/archive_task.md",
-                    workdir=workdir,
-                    archive_refs=json.dumps(frozen["archive_refs"]),
-                )
-                if frozen
-                else ""
-            ),
-            findings_directory=Path(output_ref).parent / "findings",
-            memory_task=(
-                ""
-                if decision.agent_id in {"research", "prover"}
-                else render_prompt_template(
-                    "shared/memory_task.md",
-                    workdir=workdir,
-                    memory_ref=Path(output_ref).parent / "memory_note.md",
-                )
-            ),
+            archive=(render_prompt_template("shared/archive_task.md", workdir=workdir,
+                                            archive_refs=json.dumps(frozen["archive_refs"])) if frozen else ""),
+            **({} if single_candidate else {
+                "revision_task": extra_task if revision_ref else "",
+                "delivery": delivery_task,
+                "findings_directory": Path(output_ref).parent / "findings",
+                "memory_task": "" if decision.agent_id in {"research", "prover"} else render_prompt_template(
+                    "shared/memory_task.md", workdir=workdir, memory_ref=Path(output_ref).parent / "memory_note.md"
+                ),
+            }),
         ),
         output_artifact_ref=output_ref,
         manifest_path=(workdir / manifest_ref).with_name("composer_request.json"),
     )
 
 
-def append_skill_catalog(prompt: str, *, workdir: Path) -> str:
+def append_skill_catalog(prompt: str, *, workdir: Path, on_demand: bool = False) -> str:
     """Expose method discovery without selecting methods or reading run evidence."""
 
     from pace.runtime.prompts import skill_index_ref
@@ -382,6 +371,8 @@ def append_skill_catalog(prompt: str, *, workdir: Path) -> str:
     ref = skill_index_ref(workdir)
     if ref is None:
         return prompt
+    if on_demand:
+        return f"{prompt.rstrip()}\n\nMethod catalog (consult for a specific technique): `{ref}`."
     catalog = (Path(workdir) / ref).read_text(encoding="utf-8").strip()
     return render_prompt_template(
         "shared/skill_catalog.md",

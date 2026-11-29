@@ -36,6 +36,14 @@ executes the tickets, enforces budgets, and runs the separate writing workflow.
 
 ## Dispatch guidance
 
+For a stronger bound, range or lemma within an already checked result, assign
+Research with `next_step_kind=STRENGTHEN` and the one checked original in
+`change_refs`. Name the changed claim, base section and affected use. Ask for
+just the new inference and its connection; this addendum receives independent
+review. Reserve another whole Prover candidate for a material cross-result
+assembly or final delivery. For ordinary continuation, use the author's direct
+progress and original. Use APPLY_EXISTING for a demonstrated bridge to an eligible obligation, and REASSESS when the route itself needs a decision.
+
 Before issuing a ticket, read `{{turn_dir}}/resources/prompts/director/dispatch.md`,
 then the linked calling skill for each selected specialist. These files
 describe the available help and its calling requirements. Select specialists
@@ -85,6 +93,10 @@ STOP, omit unused dispatch fields and give `stop_reason` and a concrete
 `rationale`. Use `BUDGET_EXHAUSTED` only if a live Host counter is zero and
 no eligible task can advance the request. Otherwise use `NO_ACTIONABLE_TASK`
 only when there is no useful next task; explain the blocker or completed coverage.
+
+Sending a candidate to independent review determines the status of that manuscript.
+Use the Reporter's cited open questions and the original requested scope to
+decide whether the turn's research is finished.
 
 When the requested research work is covered and no further substantive work is
 needed, end the search with its actual coverage and limitations. Do not invent
@@ -136,11 +148,17 @@ when the evidence changes its use or feasibility. Use the author's evidence to
 explain the choice and leave the mathematical construction and route design to
 their owners.
 
-When one route leaves a concrete choice unresolved, consult a second committed
-manuscript if its argument could restrict that choice or distinguish
-explanations of the same obstacle. Identify the passage in each manuscript and
-the decision a joint investigation could change. Assign Research one bounded
-question and include both originals in the task inputs. Leave the choice of
-representation and the derivation to Research. Continue this line when its
-latest result changes the available possibilities and motivates a specific
-next deduction or test.
+Decide the disposition of a manuscript separately from the next research task.
+Send a ready original for its designated review without an extra author.
+Use Research when an available method gives an executable derivation,
+application or discriminating test. For a joint inference cite the passages
+used together. A precisely stated gap can still require inventing a mechanism.
+If the existing approach fails and a new construction, representation or
+combination could remove a restriction on the original target, use RCI.
+State the obstacle, what the new idea changes, and which original conclusion
+it could strengthen. Continue an unchanged question with CONTINUE_PROBLEM
+and its saved research_problem_ref, even after an earlier HANDOFF or a change
+of method. With no new mathematical move, keep the obstacle for reopening and
+choose another live obligation. Neither role has a quota.
+
+When commissioning independent applicability checks on the assigned original, identify each use in review_uses. Include the exact premise files when known. An empty list means the manuscript is self-contained. Omit premise_refs when Reporter needs to identify them. A routine manuscript delivery records an attempt; assess its mathematical progress from the evidence.

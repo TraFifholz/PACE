@@ -14,10 +14,10 @@ from pace.artifacts.events import publish_progress, read_events
 from pace.artifacts.workspace import (
     _write_json_atomic as _write_json,
 )
-from pace.artifacts.workspace import _write_text_atomic, stage_ref
+from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, stage_ref
 from pace.contracts.research.memory import digest
 from pace.runtime.agent_environment import prepare_role_environment
-from pace.runtime.prompts import render_prompt_template
+from pace.runtime.prompts import standard_workflow, render_prompt_template
 from pace.runtime.schema import STRING, STRING_LIST, closed_object
 from pace.runtime.semantic import (
     SemanticInterfaceFailure,
@@ -28,7 +28,7 @@ from pace.runtime.semantic import (
 )
 
 from .prompt_composer import build_instructions, build_prompt, skill_refs
-from .receipts import host_receipt_fields, output_names, validate_receipt
+from .receipts import host_receipt_fields, normalize_author_receipt, output_names, validate_receipt
 from .roles import (
     AUTHORS,
     CRITICS,
@@ -182,6 +182,9 @@ class RciPhaseRunner:
         phase = binding.phase
         round_index = progress_context["round_index"]
         actions = tuple(allowed_actions) or PHASE_ACTIONS.get(phase, ())
+        compact = standard_workflow(root)
+        if compact and phase == "MECHANISM_EXPLORER":
+            actions = tuple("SUBMIT_MECHANISM" if action == "CLAIM_RESOLVED" else action for action in actions)
         fields = {}
         if actions:
             fields["action"] = {"type": "string", "enum": list(actions)}
@@ -195,10 +198,23 @@ class RciPhaseRunner:
                 }.get(phase, ())
             }
         )
+        if phase == "MECHANISM_CRITIC" and "HANDOFF" in actions:
+            fields["next_step"] = STRING
         if "LOCAL_REPAIR" in actions:
             fields["gap_id"] = STRING
         if phase in AUTHORS:
             fields["dependency_refs"] = STRING_LIST
+            if compact:
+                fields["dependency_refs"] = {
+                    **STRING_LIST,
+                    "description": "Earlier supplied premises used by the new result. Exclude Critic notes and all files produced by this phase.",
+                }
+                for key, description in (
+                    ("base_mechanism_ref", "Optional earlier mechanism being revised. Omit if none or the Host assigned it."),
+                    ("mechanism_ref", "Select an earlier supplied mechanism only for EXPLORE_MECHANISM or REVIEW_MECHANISM."),
+                ):
+                    if key in fields:
+                        fields[key] = {**STRING, "description": description}
         receipt_schema = closed_object(fields, required=("action",) if actions else ())
         normalized = {
             kind: tuple(
@@ -229,7 +245,7 @@ class RciPhaseRunner:
             )
         )
         allowed_outputs = tuple(
-            _relative_ref(target_dir / name, root) for name in output_names(phase)
+            _relative_ref(target_dir / name, root) for name in output_names(phase, single_original=compact)
         )
         finding_dir = root / stage_ref(round_index, workdir=root) / "findings"
         output_path = target_dir / "output.json"
@@ -244,7 +260,7 @@ class RciPhaseRunner:
             routing={
                 key: routing[key]
                 for key in ("base_mechanism_ref", "previous_local_gaps")
-                if routing.get(key)
+                if routing.get(key) and not (compact and key == "base_mechanism_ref")
             },
             input_refs=normalized,
             output_directory=_relative_ref(target_dir, root),
@@ -325,9 +341,42 @@ class RciPhaseRunner:
             _write_text_atomic(prompt_path, final_prompt)
         prepare_role_environment(root, binding.role, instructions=instructions)
 
+        def new_findings():
+            return sorted(
+                ref for path in finding_dir.glob("*.md")
+                if (ref := _relative_ref(path, root)) not in previous
+            )
+
+        def normalize_receipt(payload):
+            return normalize_author_receipt(
+                payload,
+                own_outputs={*allowed_outputs, *new_findings()},
+                own_mechanism=_relative_ref(target_dir / "mechanism.md", root),
+            )
+
+        normalizer = normalize_receipt if compact and phase in AUTHORS else None
+
+        def change_source(payload):
+            if not compact or phase not in AUTHORS or (target_dir / "change.md").is_file():
+                return ""
+            name = {
+                "PROPOSE_MECHANISM": "mechanism.md",
+                "SUBMIT_MECHANISM": "mechanism.md",
+                "PROPOSE_CONJECTURE": "candidate.md",
+                "CLAIM_RESOLVED": "mechanism.md" if compact else "closure_brief.md",
+            }.get(payload.get("action"))
+            if name:
+                return _relative_ref(target_dir / name, root)
+            if payload.get("action") == "HANDOFF":
+                drafts = new_findings()
+                if len(drafts) == 1 and (root / drafts[0]).read_bytes().strip():
+                    return drafts[0]
+            return ""
+
         def receipt_errors(payload):
             return validate_receipt(
-                root, target_dir, phase, payload, inputs=normalized, routing=routing
+                root, target_dir, phase, payload, inputs=normalized, routing=routing,
+                change_source=change_source(payload), single_original=compact,
             )
 
         accepted_result = None
@@ -336,17 +385,19 @@ class RciPhaseRunner:
             nonlocal accepted_result
             if accepted_result is not None:
                 return accepted_result
-            host_fields = host_receipt_fields(root, target_dir, phase, payload, routing)
+            host_fields = host_receipt_fields(
+                root, target_dir, phase, payload, routing, change_source=change_source(payload), single_original=compact
+            )
             committed = {**payload, **host_fields}
             drafts = []
-            if payload.get("action") == "CLAIM_RESOLVED":
+            if payload.get("action") == "CLAIM_RESOLVED" and not compact:
                 committed["manuscript_refs"] = [host_fields["resolution_ref"]]
             elif phase not in CRITICS:
-                drafts = sorted(
-                    _relative_ref(path, root)
-                    for path in finding_dir.glob("*.md")
-                    if _relative_ref(path, root) not in previous
-                )
+                drafts = new_findings()
+                if payload.get("action") == "SUBMIT_MECHANISM":
+                    ref = host_fields["mechanism_ref"]
+                    original = (root / ref).read_bytes()
+                    drafts = [ref, *(d for d in drafts if (root / d).read_bytes() != original)]
                 if drafts:
                     committed["manuscript_refs"] = drafts
             _write_json(output_path, committed)
@@ -381,6 +432,7 @@ class RciPhaseRunner:
             authority="SEARCH_CONTEXT_ONLY",
             fatal_scope="CALL",
         )
+        optional_methods = methods if compact and phase in AUTHORS | CRITICS else ()
         try:
             result = None
             if author_ref:
@@ -402,13 +454,15 @@ class RciPhaseRunner:
                     final_prompt,
                     workdir=root,
                     call_name=_call_name(target_dir, suffix="semantic"),
-                    input_refs=allowed,
+                    input_refs=tuple(ref for ref in allowed if ref not in optional_methods),
                     semantic_call_fn=self.semantic_call_fn,
                     role=role,
+                    normalizer=normalizer,
                     host_metadata={
                         "agent_id": binding.role.lower(),
                         "resume_from_call_ref": author_ref,
                         "read_scope": "declared",
+                        "archive_refs": list(optional_methods),
                         "target_contract_id": str(target_contract_id),
                         "round_index": round_index,
                         "task_id": progress_context["task_id"],
@@ -463,6 +517,11 @@ class RciPhaseRunner:
                 value_4="\n".join(drafts),
             )
             before = dict(result.payload)
+            valid_dependencies = {
+                ref for ref in before.get("dependency_refs", ())
+                if any(ref in refs for refs in normalized.values())
+                and not is_rci_critic_material(ref)
+            } if normalizer else set()
             invalid_fields = {
                 row.get("json_pointer", "").strip("/").split("/")[0]
                 for row in result.diagnostics
@@ -470,6 +529,13 @@ class RciPhaseRunner:
 
             def correction_errors(payload):
                 errors = receipt_errors(payload)
+                if valid_dependencies.difference(payload.get("dependency_refs", ())):
+                    errors.append(
+                        {
+                            "json_pointer": "/dependency_refs",
+                            "message": "Keep the valid premises from the original receipt.",
+                        }
+                    )
                 for key, value in before.items():
                     if key not in fields or key in invalid_fields:
                         continue
@@ -496,6 +562,7 @@ class RciPhaseRunner:
                 semantic_call_fn=self.semantic_call_fn,
                 role=role,
                 validator=correction_errors,
+                normalizer=normalizer,
                 host_metadata={
                     "agent_id": binding.role.lower(),
                     "read_scope": "declared",

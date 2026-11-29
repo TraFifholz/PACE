@@ -12,10 +12,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from pace.runtime.prompts import standard_research
 from pace.agents.director.context import freeze_context
-from pace.agents.director.dispatch import (
-    build_specialist_prompt_assembly,
-)
+from pace.agents.director.dispatch import specialist_module
 from pace.agents.director.rounds import (
     _coerce_composer,
     _coerce_persisted_decision,
@@ -76,6 +75,7 @@ class AssignmentExecutor:
         target_contract_id: str,
         verifier: Callable[..., Any] | None = None,
         reporter: Callable[[str], Any] | None = None,
+        max_rounds: int | None = None,
         checkpoint_ref: str | None = None,
         snapshot_round: int = 0,
         parent_task_id: str = "",
@@ -95,6 +95,7 @@ class AssignmentExecutor:
         self.round_root = work_ref(workdir)
         self.snapshot_round = snapshot_round
         self.parent_task_id = parent_task_id
+        self.max_rounds = max_rounds
         self.commit_progress = commit_progress
         self.commit_memory_callback = commit_memory
 
@@ -579,7 +580,7 @@ class AssignmentExecutor:
                             "saved Composer inputs are bound to another task"
                         )
                 else:
-                    assembly = build_specialist_prompt_assembly(
+                    assembly = specialist_module(decision.agent_id).build_prompt(
                         workdir=self.workdir,
                         decision=decision,
                         target_contract_id=context["target_contract_id"],
@@ -685,6 +686,7 @@ class AssignmentExecutor:
                 succeeded
                 and decision.agent_id in {"research", "prover", "rci"}
                 and research_memory_enabled(self.workdir)
+                and not (decision.agent_id == "prover" and standard_research(self.workdir))
             ):
                 if self.reporter is None:
                     raise DirectorLedEngineError(
@@ -960,6 +962,7 @@ class AssignmentExecutor:
             )
 
         from pace.agents.prompt_composer import append_skill_catalog
+        from pace.runtime.prompts import standard_workflow
 
         composer_record = self._compose_specialist(
             decision=decision,
@@ -988,6 +991,7 @@ class AssignmentExecutor:
                 final_prompt=append_skill_catalog(
                     composer_record.final_prompt,
                     workdir=self.workdir,
+                    on_demand=decision.agent_id == "research" and standard_workflow(self.workdir),
                 ),
                 call_id=composer_record.call_id,
             )
@@ -1258,6 +1262,11 @@ class AssignmentExecutor:
         verification_ref: str,
         context: Mapping[str, Any],
     ) -> DirectorLedState:
+        if research_memory_enabled(self.workdir) and standard_research(self.workdir):
+            # The durable verifier envelope is restored before this step on resume.
+            self.reporter(state.last_specialist_result_ref)
+            if self.commit_progress and self.commit_memory_callback is not None:
+                self.commit_memory_callback(workdir=self.workdir, result_refs=(state.last_specialist_result_ref,))
         state = self._replace_state(
             state,
             phase="DIRECTOR",
@@ -1272,6 +1281,10 @@ class AssignmentExecutor:
                 terminal_result="PASS",
                 stop_reason="Auditor and Kernel accepted the same candidate.",
             )
+            if self.commit_progress:
+                state = self.after_candidate_pass(
+                    state, candidates=(state.candidate_ref,), reserved_through=state.round_index
+                )
         elif verification_status != "FAILED":
             raise DirectorLedEngineError(
                 "verifier returned no recognized terminal status"
@@ -1290,6 +1303,25 @@ class AssignmentExecutor:
             else "candidate_unresolved",
         )
         return state
+
+    def after_candidate_pass(
+        self, state: DirectorLedState, *, candidates: tuple[str, ...], reserved_through: int
+    ) -> DirectorLedState:
+        """Keep the verdict at its own round; resume scheduling at the last reserved slot."""
+        from pace.runtime.prompts import standard_workflow
+
+        if not standard_workflow(self.workdir):
+            return state
+        state = replace(
+            state,
+            accepted_candidate_refs=(*state.accepted_candidate_refs, *candidates),
+        )
+        if state.proof_states_used >= state.max_proof_states or (
+            self.max_rounds is not None and reserved_through >= self.max_rounds
+        ):
+            return state
+        return replace(state, phase="DIRECTOR", terminal_result="", stop_reason="",
+                       round_index=reserved_through)
 
     def _fail_round(
         self,

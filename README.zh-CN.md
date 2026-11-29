@@ -71,9 +71,9 @@ $$
 
 省略 `--mode` 时，首次目标定位会判断模式：只有适合直接证明的问题选择 `proof`；需要机制探索或判断不确定时选择 `research`，也可显式指定其中一种模式。research 采用下述研究流程；proof 在一次初始 Survey 后，围绕同一证明进行最多 5 轮写作、修订与核验，通过即结束。
 
-1. **规划与调研。** Director 选择目标，Planner 制定数学路线。首次 Survey 集中覆盖题目中已经明确的文献需求。后续只有缺少可能改变下一步证明的关键原文时才补查。Survey 可通过单独提供的客户端与 Skill 选配 [ReasAtlas](https://atlas.reaslab.io)，详见[检索配置](docs/configuration.md#reasatlas-source-retrieval)。
+1. **规划与调研。** Director 选择目标，Planner 制定数学路线。首次 Survey 集中覆盖题目中已经明确的文献需求。后续可补查关键原文。在 standard 研究模式下，若推导中出现新缺口，也可定向查找可能改变证明路线的相关方法。Survey 可通过单独提供的客户端与 Skill 选配 [ReasAtlas](https://atlas.reaslab.io)，详见[检索配置](docs/configuration.md#reasatlas-source-retrieval)。
 2. **细化猜想与支撑论证。** RCI（Refined Conjecture Investigation）同时发展候选命题和用于推出结论的中间命题，检查这些中间命题的依据、是否存在循环论证，以及是否覆盖完整结论。通过证明尝试和反例搜索，RCI 区分论证尚待补全与命题本身为假，据此在原始请求范围内修补、修订或拆分问题。
-3. **构造与核验证明。** Prover 组织适用论证，Auditor 与 Kernel 针对原始目标分别审查候选证明，采用基于模型的自然语言核验。
+3. **构造与核验证明。** Prover 组织适用论证，Auditor 与 Kernel 针对原始目标分别审查候选证明，采用基于模型的自然语言核验。在 standard 研究模式下，稿件通过后保存核验结果；预算允许时，Director 根据 Reporter 标出的原稿位置和剩余问题，决定继续研究或结束本 turn。
 4. **保留证据，组织后续任务。** 每轮研究或一组并行任务完成后，Director 工作流更新记忆，将新增成果和拟引用的论证送交独立核验，再选择下一项任务。带版本的记忆分别记录结果本身及其用途，保留假设、适用范围、来源、依赖和审查记录。候选或条件变化后，重新审查受影响的证据，已确立结果仍按原条件保留。复用前须检查这些条件，并建立旧结论通向新用途的论证。缺失步骤和失败路线指导下一步选题；任务上下文区分已核验前提、探索材料与未解决的证明义务。
 5. **汇报与继续研究。** 新增已核验成果及时更新进展；研究结束后，可显式请求研究报告提纲与报告，或独立的论文提纲和 LaTeX/PDF 论文。Web 应用负责用户通知、阅读简介和下载入口。[resume](docs/user-guide.md#resume-an-interrupted-turn) 复用已完成工作、继续未完成环节；[continue](docs/user-guide.md#continue-with-a-new-question) 沿用已有发现开启新一轮研究。
 
@@ -176,11 +176,11 @@ pace problems --output outputs
 
 ## 阅读研究输出
 
-新研究任务固定分派时采用的材料和路线版本。Planner 完成后由父流程提交路线；普通任务完成不要求重新规划。尝试记录保留上级目标、具体障碍和重新尝试的条件。已有成果能否用于某项待证要求，通过独立的应用核验判断，不以是否发布新成果编号为前提。每次 Research、Prover 或 RCI 完成交付后，Reporter 从原稿整理简短的 `progress.md` 和 `research_delta.json`；数学角色不再兼写这份回执，Planner 仍负责 `route_relations.json`。Reporter 单独保存完成记录，恢复时复用已完成的作者与总结。详见[研究记忆](docs/user-guide.md#research-memory-and-task-context)。
+新研究任务固定分派时采用的材料和路线版本。Planner 完成后由父流程提交路线；普通任务完成不要求重新规划。尝试记录保留上级目标、具体障碍和重新尝试的条件。已有成果能否用于某项待证要求，通过独立的应用核验判断，不以是否发布新成果编号为前提。每次 Research、Prover 或 RCI 交付后都会保存 `progress.md` 和 `research_delta.json`。在 standard 研究流程中，Research 交付一份原稿即可登记。工作单指定了用途和前提，且能对应到唯一原稿时，程序直接将该用途送独立核验。对应关系不清楚时再由 Reporter 整理。完整候选直接进入 Auditor 和 Kernel。恢复时复用已保存的原稿与总结。Planner 仍负责 `route_relations.json`。详见[研究记忆](docs/user-guide.md#research-memory-and-task-context)。
 
 PACE 保存数学原稿、断点与运行记录，外部 Web 应用负责研究简报、活动展示和下载包。
 
-同一固定原稿对当前目标的多项应用合并核验，分别记录各义务的结论，并只作一次成果发布判断。Reporter 在现有回执的 `finding_refs` 中提名研究原稿，提名不授予数学认可。Prover 的完整候选是唯一原稿，Reporter 不引用其重复副本。整体验收通过后，直接按 Kernel 的决定交付；未独立核验的可选路线节点保留原状态，不再阻塞交付，也不因整题通过而自动获批。
+同一固定原稿对当前目标的多项应用合并核验，分别记录各义务的结论，并只作一次成果发布判断。在 standard 研究流程中，中间原稿留供下一项任务引用。当路线选择取决于该结论、后续证明需要经过独立核验的前提，或用户明确要求核验时，Reporter 才提请独立审查。对一份已核验成果的局部加强，核验器独立审查改动、新结论与基稿的衔接以及所需假设。Prover 的完整候选是唯一原稿，Reporter 不引用其重复副本。整体验收通过后，直接按 Kernel 的决定交付；未独立核验的可选路线节点保留原状态，不再阻塞交付，也不因整题通过而自动获批。
 
 | 输出 | 内容 |
 |---|---|
@@ -188,7 +188,7 @@ PACE 保存数学原稿、断点与运行记录，外部 Web 应用负责研究�
 | `results/findings/` | 当前成果、原稿和核验目录。 |
 | `memory/research_index.json` | 义务、应用、尝试与调用成本的可重建索引。 |
 | `work/turn001/roundN/assignment/context.json` | 此任务固定的必读材料与按需档案。 |
-| `work/turn001/roundN/progress.md`、`research_delta.json` | Reporter 从本次原稿提取的短进展和结构化变化。 |
+| `work/turn001/roundN/progress.md`、`research_delta.json` | 本次原稿对应的短进展和结构化变化。 |
 | `results/research_report.md` | 用户显式请求的中文报告。 |
 | `results/paper/main.tex`、`main.pdf` | 用户显式请求的论文源稿与 PDF。 |
 
@@ -204,7 +204,7 @@ PACE 保存数学原稿、断点与运行记录，外部 Web 应用负责研究�
 - 所有角色提示词位于 `src/resources/prompts/<角色>/`，共享指引位于 `shared/`。同一角色的 `standard`、`weak` 文件相邻保存；运行快照只保留所选版本。恢复沿用已有快照，新的 turn 重新选择资源。
 - `src/runtime/` 提供模型、工具、进程、原生会话、资源读取和构建能力；`src/artifacts/` 保存原稿、状态、提交回执、调用记录与事件。
 
-RCI 有六个内部角色。猜想探索和机制探索分别负责题面与论证，两类 Critic 独立审查，证明与反例探针按需调用。猜想探索者根据机制评审选择修机制、改题或进一步测试。角色指令位于 `src/resources/prompts/rci/<角色>/`，每个角色在当前 turn 内有自己的 `AGENTS.md`。新阶段和新研究轮次启动新的会话，中断恢复和回执修正接续原会话。续研直接把原题面和选定原稿交给机制探索者。
+RCI 有六个内部角色。猜想探索和机制探索分别负责题面与论证，两类 Critic 独立审查，证明与反例探针按需调用。在 `standard` 下，下一步已明确时，机制 Critic 简述决定性理由和原稿位置，直接交还 Director。后续研究需要的新推导或反例留在可引用的审查段落中。有具体缺口时交原作者修订，仍需作数学判断时才交猜想探索者。机制探索者选定的自包含原稿直接送独立核验。Research 可以在同一份工作单中完成相互依赖的推导及其应用。角色指令位于 `src/resources/prompts/rci/<角色>/`，每个角色在当前 turn 内有自己的 `AGENTS.md`。新阶段和新研究轮次启动新的会话，中断恢复和回执修正接续原会话。续研直接把原题面和选定原稿交给机制探索者。
 
 运行目录中的 `memory/`、`results/` 由外层 orchestrator 管理。当前 turn 的草稿、冻结上下文与检查点保存在 `work/turnNNN/`。共享记忆和历史成果保留原始目标及核验引用，跨 turn 使用时仍需检查当前目标的范围与条件。
 

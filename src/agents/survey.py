@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pace.agents.director.context import task_context
 from pace.agents.prompt_composer import (
     build_specialist_assembly,
     delivery_instruction,
@@ -34,21 +35,18 @@ def build_prompt(
     output_ref: str,
     manifest_ref: str,
 ):
+    frozen = task_context(workdir, output_ref)
     return build_specialist_assembly(
+        frozen=frozen,
         workdir=workdir,
         decision=decision,
         target_contract_id=target_contract_id,
         output_ref=output_ref,
         manifest_ref=manifest_ref,
         role_ref="survey/role.md",
-        delivery_task=delivery_instruction(workdir, output_ref),
+        delivery_task=delivery_instruction(workdir, frozen),
     )
 
-
-def run(*, llm: Any, workdir: Path, **kwargs):
-    from pace.agents.director.dispatch import run_specialist
-
-    return run_specialist(llm=llm, workdir=workdir, agent_id="survey", **kwargs)
 
 
 def retrieval_instruction(workdir: Path, *, enabled: bool) -> str:
@@ -56,17 +54,4 @@ def retrieval_instruction(workdir: Path, *, enabled: bool) -> str:
         "survey/retrieval.md",
         workdir=workdir,
         status="enabled" if enabled else "disabled",
-    )
-
-
-def build_proof_prompt(
-    *, workdir: Path, brief: str, input_refs, output_ref: str
-) -> str:
-    return render_prompt_template(
-        "shared/proof_task.md",
-        workdir=workdir,
-        brief=brief,
-        prior_turns=render_prompt_template("shared/prior_turns.md", workdir=workdir),
-        input_refs="\n".join(f"- `{ref}`" for ref in input_refs),
-        output_ref=output_ref,
     )

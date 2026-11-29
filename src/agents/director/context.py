@@ -9,6 +9,7 @@ from pace.artifacts.results import (
     FINDINGS_ARCHIVE_REF,
     FINDINGS_CATALOG_REF,
     FINDINGS_INDEX_REF,
+    FINDINGS_STATE_REF,
     relocate_links,
 )
 from pace.artifacts.workspace import _write_json_atomic, work_ref
@@ -24,29 +25,14 @@ from pace.contracts.research.memory import (
     public_file,
     read_json,
 )
-from pace.runtime.prompts import standard_workflow
+from pace.runtime.prompts import standard_workflow, standard_research
 
 
 def load_index(root):
     root = Path(root)
     path = root / "memory/research_index.json"
-    index = (
-        json.loads(path.read_text())
-        if path.is_file()
-        else {"obligations": {}, "applications": {}, "attempts": []}
-    )
-    for attempt in index["attempts"]:
-        if "research_problem_ref" in attempt:
-            continue
-        folder = Path(attempt["result_ref"]).parent
-        outcome = folder / "rci/attempt_001/outcome.json"
-        if (root / outcome).is_file():
-            previous = read_json(root, str(outcome))
-            if previous["outcome"] == "HANDOFF":
-                attempt["research_problem_ref"] = previous["candidate_ref"] or str(
-                    folder / "assignment/task.json"
-                )
-    return index
+    return (json.loads(path.read_text()) if path.is_file()
+            else {"obligations": {}, "applications": {}, "attempts": []})
 
 
 def director_archive_refs(root: Path, *, index=None) -> tuple[str, ...]:
@@ -137,6 +123,17 @@ def director_decision_inputs(
             if route_ref:
                 public_file(root, route_ref)
                 required.append(route_ref)
+        if (focused and result.get("status") == "SUCCEEDED"
+                and result.get("agent_id") in {"research", "prover", "rci"}):
+            # Keep older Reporter leads reachable after a Survey or Planner handoff.
+            folder = Path(ref).parent
+            progress = folder / "progress.md"
+            if (root / folder / "reporter_result.json").is_file() and (root / progress).is_file():
+                archives.append(str(progress))
+            archives.extend(
+                original for original in (result["deliverable_ref"], *result.get("manuscript_refs", ()))
+                if original in completed_refs
+            )
         if result.get("agent_id") != "survey" or result.get("status") != "SUCCEEDED":
             continue
         report = result["deliverable_ref"]
@@ -219,6 +216,18 @@ def validate_context(root: Path, context_ref: str) -> dict:
     return context
 
 
+def _pin_finding_versions(root: Path, selected: list[str]) -> None:
+    if not (root / FINDINGS_STATE_REF).is_file():
+        return
+    findings = read_json(root, FINDINGS_STATE_REF)
+    cited = set(selected)
+    cited.update(row["source_ref"] for row in findings["entries"] if row["ref"] in cited)
+    for row in findings["publications"]:
+        pair = (row["source_ref"], row["verification_ref"])
+        if cited.intersection(pair):
+            selected.extend(pair)
+
+
 def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dict:
     folder = Path(assignment_ref).parent
     context_ref = str(folder / "context.json")
@@ -234,6 +243,19 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         raise ValueError("unknown task obligation")
     selected = list(input_refs)
     selected += list(decision.change_refs)
+    selected.extend(ref for _, refs in decision.review_uses if refs for ref in refs)
+    base = None
+    if decision.next_step_kind == "STRENGTHEN":
+        from pace.contracts.research.memory import strengthening_base
+
+        base = strengthening_base(root, decision.change_refs[0])
+        selected.append(base["receipt"]["ref"])
+    focused = standard_workflow(root)
+    local_research = focused and decision.agent_id == "research"
+    standard = standard_research(root)
+    if local_research:
+        _pin_finding_versions(root, selected)
+    work_sources = set(selected)
     related = set(ids)
     pending = list(ids)
     while pending:
@@ -249,7 +271,9 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
             if (root / ref).is_file()
         ),
     ]
+    background = archives if local_research else selected
     premises = set()
+    required_premises = set()
     for ident in ids:
         obligation = index["obligations"][ident]
         for row in obligation["bindings"]:
@@ -258,16 +282,23 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         for parent in obligation.get("parent_ids", []):
             for row in index["obligations"][parent]["bindings"]:
                 check_binding(root, row)
-            selected += [index["obligations"][parent]["statement_ref"]]
-        for group in obligation.get("premise_groups", []):
+            background.append(index["obligations"][parent]["statement_ref"])
+        groups = obligation.get("premise_groups", [])
+        # Each group is a complete alternative. Preserve prerequisites that
+        # this obligation needs on every route, even on a sparse work order.
+        shared = set.intersection(*(set(group) for group in groups)) if groups else set()
+        required_premises.update(shared)
+        for group in groups:
             for premise in group:
                 premises.add(premise)
                 for row in index["obligations"][premise]["bindings"]:
                     check_binding(root, row)
-                selected += [
+                premise_material = selected if premise in shared else background
+                premise_material.extend((
                     index["obligations"][premise]["statement_ref"],
                     index["obligations"][premise]["scope_ref"],
-                ]
+                ))
+    deferred_sources = []
     for app in index.get("applications", {}).values():
         ident = app["obligation_id"]
         direct = ident in ids
@@ -299,7 +330,28 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
                     review["review_binding"],
                 ):
                     check_binding(root, row)
-            selected.extend(sources)
+            # Sharing an obligation or a common premise does not make every
+            # application evidence for this particular inference.
+            application_refs = (
+                app["argument_ref"], app.get("review_ref"), app.get("review_text_ref")
+            )
+            needed = (
+                ident in required_premises
+                or (direct and decision.next_step_kind == "REASSESS")
+                or not work_sources.isdisjoint(application_refs)
+            )
+            if local_research and needed and ident in premises:
+                premise = index["obligations"][ident]
+                selected.extend((premise["statement_ref"], premise["scope_ref"]))
+            destination = selected if needed else background
+            if local_research and needed and app["status"] == "APPLICABLE" and decision.next_step_kind != "REASSESS":
+                # The current checked argument and its scoped decision suffice for ordinary reuse.
+                # Historical premises and the longer review stay readable, including on resume.
+                destination.extend((app["argument_ref"], app["review_ref"]))
+                deferred_sources.extend(sources)
+                archives.extend(sources)
+            else:
+                destination.extend(sources)
         elif direct:
             archives.extend(sources)
     attempts = [
@@ -313,11 +365,18 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
     ]
     # A direct obstacle can outlive a revision. Other branches remain accessible
     # without turning every attempt at a common ancestor into required reading.
-    focused = standard_workflow(root)
     latest_change = ""
     latest_obstacle = ()
     latest_failed_obstacle = ()
     for attempt in attempts:
+        if local_research:
+            notes = tuple(ref for ref in (
+                attempt["attempt"]["obstacle_ref"], attempt["attempt"].get("reopen_condition_ref")
+            ) if ref)
+            archives.extend((attempt["change_ref"], *notes))
+            if not work_sources.isdisjoint((attempt["change_ref"], attempt["result_ref"])):
+                selected.extend(notes)
+            continue
         obligation_ids = set(attempt["obligation_ids"])
         same_task = (
             bool(obligation_ids.intersection(ids))
@@ -367,14 +426,21 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         route_inputs.append(route["ref"])
         if route.get("relations_ref"):
             route_inputs.append(route["relations_ref"])
+    if decision.agent_id == "prover" and standard:
+        _pin_finding_versions(root, selected)
     # Follow only the selected RCI artifact's own Critic sources. These notes
     # remain optional and carry no independent mathematical verdict.
     critic_notes = {}
     owner_bindings = {}
     if decision.agent_id in {"rci", "research", "prover"}:
+        explicit_rci_inputs = set(decision.input_refs) if focused else set()
         owners = {}
-        for ref in dict.fromkeys(selected):
-            if decision.agent_id == "rci" and ref != decision.research_problem_ref:
+        for ref in dict.fromkeys((*selected, *deferred_sources)):
+            if (
+                decision.agent_id == "rci"
+                and ref != decision.research_problem_ref
+                and ref not in explicit_rci_inputs
+            ):
                 continue
             row = binding(root, ref)
             owner_bindings[ref] = row
@@ -390,9 +456,10 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
             sources = result.get("critic_derivations", {})
             notes = sources.get(ref, ())
             if ref in {owner, result["deliverable_ref"]}:
-                notes = list(
-                    dict.fromkeys(note for group in sources.values() for note in group)
-                )
+                if focused:
+                    notes = sources.get(result["deliverable_ref"], ())
+                else:
+                    notes = list(dict.fromkeys(note for group in sources.values() for note in group))
             if notes:
                 critic_notes[ref] = list(notes)
                 destination = selected if decision.agent_id == "rci" else archives
@@ -403,6 +470,15 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         _, target_progress = research_progress(index)
         if target_progress["last_change_ref"]:
             archives.append(target_progress["last_change_ref"])
+    if local_research:
+        skill_dir = work_ref(root, "resources/skills") + "/"
+        # Host scheduling snapshots and method guides are available on demand.
+        background_refs = {
+            work_ref(root, "state/proof_loop_budget.json"),
+            str(folder.parent / "progress_snapshot.json"),
+        } - set(decision.input_refs)
+        archives.extend(ref for ref in selected if ref in background_refs or ref.startswith(skill_dir))
+        selected = [ref for ref in selected if ref not in background_refs and not ref.startswith(skill_dir)]
     # Navigation is a frozen entry, not a reason to expand the complete archive.
     archives = list(dict.fromkeys(archives))
     required, bindings, aliases = [], [], {}
@@ -423,7 +499,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
                 destination.write_bytes(source.read_bytes())
             ref = destination.relative_to(root).as_posix()
         row = binding(root, ref) if mutable else original_binding.copy()
-        row.update(source_ref=original, source_sha256=original_binding["sha256"])
+        row["source_ref"] = original
         bindings.append(row)
         aliases[original] = ref
         if original in selected:
@@ -443,7 +519,6 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         "related_versions": {
             i: index["obligations"][i]["version"] for i in sorted(related)
         },
-        "related_attempt_refs": [a["change_ref"] for a in attempts],
     }
     if focused and decision.agent_id in {"research", "rci", "prover"}:
         route_context["review_obligation_ids"] = [
@@ -452,6 +527,16 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
             if (row["kind"] == "TARGET_REQUIRED" and row["status"] == "OPEN")
             or decision.next_step_kind == "REASSESS"
         ]
+    if decision.review_uses:
+        if not standard:
+            raise ValueError("Bound review uses require the standard research protocol")
+        # These are commissioned checks, not grants of applicability. All refs
+        # were bound above before the author (or a parallel companion) started.
+        route_context["review_uses"] = [{"obligation_id": ident, **({"premise_refs": [aliases[r] for r in refs]} if refs is not None else {})}
+                                        for ident, refs in decision.review_uses]
+        route_context["review_obligation_ids"] = list(dict.fromkeys([
+            *route_context["review_obligation_ids"], *(i for i, _ in decision.review_uses)
+        ]))
     if decision.agent_id == "planner":
         route_context["target_progress"] = target_progress
         if decision.next_step_kind == "REPLAN":
@@ -463,16 +548,17 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         "schema_version": "research_context/v1",
         "assignment_ref": assignment_ref,
         "decision_hash": digest(decision.to_json()),
+        **({"strengthening_base": base} if base else {}),
+        **({"direct_progress": True}
+           if decision.agent_id in {"research", "rci"} and (decision.next_step_kind in {"CONTINUE", "STRENGTHEN"}
+                or (decision.next_step_kind == "APPLY_EXISTING" and not route_context.get("review_obligation_ids")))
+           and standard else {}),
         "required_refs": list(dict.fromkeys(required)),
         "archive_refs": [aliases[r] for r in archives if aliases[r] not in required],
         "bindings": bindings,
         "route_context": binding(root, route_ref),
         "branch_id": route_context["branch_id"],
         "obligation_ids": ids,
-        "selected_dependencies": list(dict.fromkeys(selected)),
-        "required_bytes": sum(
-            (root / r).stat().st_size for r in dict.fromkeys(required)
-        ),
     }
     _write_json_atomic(root / context_ref, context)
     return context
@@ -481,13 +567,6 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
 def task_context(root: Path, output_ref: str) -> dict:
     ref = str(Path(output_ref).parent / "assignment/context.json")
     return validate_context(root, ref) if (root / ref).is_file() else {}
-
-
-def route_base(root: Path, output_ref: str) -> str:
-    context = task_context(root, output_ref)
-    if context:
-        return read_json(root, context["route_context"]["ref"])["route"].get("ref", "")
-    return ""
 
 
 def validate_research_delivery(
@@ -541,6 +620,5 @@ def validate_research_delivery(
         question = result["research_problem_ref"]
         check_source_ownership(root, binding(root, question), local_result_ref=result_ref)
         payload["research_problem_ref"] = question
-    if "related_versions" in frozen:
-        payload["related_versions"] = frozen["related_versions"]
+    payload["related_versions"] = frozen["related_versions"]
     return payload

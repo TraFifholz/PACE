@@ -30,6 +30,7 @@ from pace.contracts.verification.decision import (
 from pace.runtime.json_values import as_dict as _as_dict
 from pace.runtime.prompts import (
     standard_workflow,
+    standard_research,
     prompt_root,
     render_prompt_template,
 )
@@ -85,6 +86,7 @@ def run_math_verifier_kernel(
         if (workdir / ref).is_file():
             refs[key] = ref
     compact = standard_workflow(workdir)
+    lean = standard_research(workdir)
     if compact:
         refs.setdefault("proof_file", binding["proof_ref"])
         refs.setdefault("problem_file", work_ref(workdir, "input/problem.md"))
@@ -122,7 +124,7 @@ def run_math_verifier_kernel(
     if compact:
         role = replace(
             role,
-            schema=compact_kernel_schema,
+            schema=lambda: compact_kernel_schema(concise_exports=lean),
             host_schema_version=COMPACT_KERNEL_VERSION,
             retain_schema_rejected_payload=True,
             validator=lambda report: validate_compact_kernel(
@@ -133,6 +135,7 @@ def run_math_verifier_kernel(
             prompt += (
                 "\n\nThere are no current findings to update. Choose CREATE or NONE."
             )
+    writes_notes = bool(proof_file_ref) and not lean
     metadata = {
         "agent_id": "math_verifier_kernel",
         **({"archive_refs": archives} if compact else {}),
@@ -144,10 +147,10 @@ def run_math_verifier_kernel(
         "output_refs": [
             (Path(proof_file_ref).parent / "verification/memory_note.md").as_posix()
         ]
-        if proof_file_ref
+        if writes_notes
         else [],
         "output_dirs": [(Path(proof_file_ref).parent / "findings").as_posix()]
-        if proof_file_ref
+        if writes_notes
         else [],
         **binding,
     }
@@ -181,6 +184,7 @@ def run_math_verifier_kernel(
             input_refs=input_refs,
             semantic_call_fn=semantic_call,
             role=role,
+            normalizer=_record_authorized_exports if lean else None,
             host_metadata=metadata,
         )
     from pace.runtime.sessions import budget_exhausted
@@ -192,7 +196,7 @@ def run_math_verifier_kernel(
     ):
         original = result.payload
         if original.get("stage_status") in ("PASS", "MATH_FAIL"):
-            cleaned = without_invalid_compact_exports(original)
+            cleaned = without_invalid_compact_exports(_record_authorized_exports(original) if lean else original)
             remaining = validate_json_instance(cleaned, compact_kernel_schema())
             semantic_errors = validate_compact_kernel(
                 cleaned, current_finding_refs=current_finding_refs
@@ -290,6 +294,7 @@ def run_math_verifier_kernel(
             else (*input_refs, response_ref),
             semantic_call_fn=semantic_call,
             role=correction_role,
+            normalizer=_record_authorized_exports if lean else None,
             host_metadata={
                 **metadata,
                 "parent_call_id": result.host["call_id"],
@@ -462,7 +467,8 @@ def build_math_verifier_kernel_prompt(
                 + json.dumps(hints, ensure_ascii=False)
             )
         return render_role_task(
-            "kernel/role.md", workdir=workdir, artifact_refs="\n".join(files)
+            "kernel/research.md" if standard_research(workdir) else "kernel/role.md",
+            workdir=workdir, artifact_refs="\n".join(files)
         )
     files = [
         (
@@ -570,7 +576,18 @@ def math_verifier_kernel_output_schema() -> dict[str, Any]:
     }
 
 
-def compact_kernel_schema() -> dict[str, Any]:
+def _record_authorized_exports(report):
+    """Bind the implied PASS only within a lemma explicitly authorized for reuse."""
+    rows = report.get("relation_checks")
+    if not isinstance(rows, list):
+        return report
+    return {**report, "relation_checks": [
+        {"status": "PASS", **row} if isinstance(row, dict) and row.get("reuse_authorized") is True else row
+        for row in rows
+    ]}
+
+
+def compact_kernel_schema(*, concise_exports=False) -> dict[str, Any]:
     fields = math_verifier_kernel_output_schema()["properties"]
     # Reuse is opt-in. Only exporting a separate lemma requires its scoped evidence.
     text = {**STRING, "minLength": 1}
@@ -584,6 +601,8 @@ def compact_kernel_schema() -> dict[str, Any]:
             "reuse_authorized": {"type": "boolean", "enum": [True]},
         }
     )
+    if concise_exports:
+        del lemma["properties"]["status"]
     lemma["required"] = list(lemma["properties"])
     fields.update(summary=text, proof_location=text, relation_checks=array_of(lemma))
     return closed_object(fields, required=("stage_status", "summary", "proof_location"))
@@ -670,11 +689,8 @@ def build_instructions(
         workdir=workdir,
         role="MATH_VERIFIER_KERNEL",
         resources=resources,
-        refs=(
-            "kernel/role.md",
-            "shared/findings_identity.md",
-            "kernel/publication.md",
-        )
+        refs=(("kernel/research.md" if standard_research(workdir) else "kernel/role.md"),
+              "shared/findings_identity.md", "kernel/publication.md")
         if standard_workflow(workdir)
         else (
             "kernel/role.md",

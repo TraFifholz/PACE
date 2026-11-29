@@ -5,11 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pace.agents.director.context import task_context
 from pace.agents.prompt_composer import (
     build_specialist_assembly,
     delivery_instruction,
     specialist_instructions,
 )
+from pace.runtime.prompts import standard_workflow
 
 
 def build_instructions(
@@ -20,6 +22,7 @@ def build_instructions(
         role="RESEARCH",
         resources=resources,
         role_ref="research/role.md",
+        guides=not standard_workflow(workdir),
     )
 
 
@@ -31,18 +34,14 @@ def build_prompt(
     output_ref: str,
     manifest_ref: str,
 ):
+    frozen = task_context(workdir, output_ref)
     return build_specialist_assembly(
+        frozen=frozen,
         workdir=workdir,
         decision=decision,
         target_contract_id=target_contract_id,
         output_ref=output_ref,
         manifest_ref=manifest_ref,
         role_ref="research/role.md",
-        delivery_task=delivery_instruction(workdir, output_ref, with_reporter=True),
+        delivery_task=delivery_instruction(workdir, frozen, with_reporter=True),
     )
-
-
-def run(*, llm: Any, workdir: Path, **kwargs):
-    from pace.agents.director.dispatch import run_specialist
-
-    return run_specialist(llm=llm, workdir=workdir, agent_id="research", **kwargs)

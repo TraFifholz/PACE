@@ -126,7 +126,7 @@ def refresh_memory_index(root: Path) -> None:
                 "",
                 "## 当前义务与应用",
                 "",
-                "以下为绑定核验记录的索引；CLOSED 不代替原题的最终独立验收。",
+                "局部成果可用于原题时登记其适用范围。只有独立核验通过整稿且 Auditor 确认覆盖全部原始目标时，target 才标为 CLOSED。",
                 "",
                 "| 义务 | 范围 | 状态 | 原始陈述 |",
                 "|---|---|---|---|",
@@ -354,6 +354,12 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
             result = read_json(root, ref)
             if result["status"] != "SUCCEEDED":
                 continue
+            if result["agent_id"] == "prover" and not (root / folder / "reporter_result.json").is_file():
+                from pace.runtime.prompts import standard_research
+                if standard_research(root):
+                    state = read_json(root, work_ref(root, "state/director_state.json"))
+                    if state.get("last_specialist_result_ref") == ref and state["phase"] in {"VERIFY", "FAILED"}:
+                        continue  # Candidate progress is committed after the independent verdict.
             assignment_ref = str(folder / "assignment/task.json")
             context_ref = str(folder / "assignment/context.json")
             if not (root / context_ref).is_file():
@@ -462,9 +468,7 @@ def _apply_research_commit(index, record, commit_ref):
                     if payload.get("research_problem_ref")
                     else {}
                 ),
-                "related_versions": payload.get(
-                    "related_versions", delta["obligation_versions"]
-                ),
+                "related_versions": payload["related_versions"],
             }
         )
         applications = index["applications"]
@@ -531,63 +535,83 @@ def _committed_research_results(root: Path) -> list[str]:
     return list(dict.fromkeys(results))
 
 
-def whole_proof_application_routes(
+def whole_proof_reviews(
     root: Path, index: dict, *, state: dict | None = None
-) -> dict[str, str]:
-    """Identify the candidate's own root application, pending or checked as a whole."""
+) -> tuple[dict[str, str], bool]:
+    """Project reviewed candidate uses and literal target completion independently."""
+    from pace.contracts.proof.binding import resolve_verification, resolve_verification_binding
     from pace.contracts.research.memory import read_json
 
     if state is None:
         ref = work_ref(root, "state/director_state.json")
+        if not (root / ref).is_file():
+            ref = work_ref(root, "state/proof_state.json")
         state = read_json(root, ref) if (root / ref).is_file() else {}
+    if state.get("engine") == "proof":
+        # Proof has no application queue. Its accepted binding is committed by FINALIZE.
+        if state["phase"] != "FINALIZE" or not state.get("verification_binding_ref"):
+            return {}, False
+        if (state["candidate_ref"] not in state["completed_refs"]
+                or state["verification_ref"] not in state["completed_refs"]):
+            raise ValueError("direct proof verification has no committed candidate")
+        resolved = resolve_verification_binding(
+            root, verification_binding_ref=state["verification_binding_ref"],
+            proof_ref=state["candidate_ref"], verification_ref=state["verification_ref"],
+            target_contract_id=read_json(root, index["target"]["ref"])["contract_id"],
+        )
+        return {}, (
+            resolved["status"] == "PASS" and resolved["auditor"].get("target_complete") is True
+            and resolved["binding"]["target_contract_ref"] == index["target"]["ref"]
+        )
+
+    # Later dispatches change the current round, never the owner of a checked proof.
+    checked = {}
+    completed = set(state.get("completed_result_refs", ()))
+    for candidate in state.get("accepted_candidate_refs", ()):
+        folder = Path(candidate).parent
+        owner = str(folder / "agent_result.json")
+        if owner not in completed or candidate not in completed:
+            raise ValueError("accepted candidate has no committed author")
+        checked[candidate] = (owner, str(folder / "verification/verification.json"))
     phase = state.get("phase")
-    if phase != "VERIFY" and not (
-        phase == "FINALIZE" and state.get("terminal_result") == "PASS"
-    ):
-        return {}
     candidate = state.get("candidate_ref")
     owner = state.get("last_specialist_result_ref")
-    if (
-        not candidate
-        or not owner
-        or owner not in state.get("completed_result_refs", [])
+    if candidate and owner in completed and (
+        phase == "VERIFY" or (state.get("terminal_result") == "PASS" and not checked)
     ):
-        return {}
-    target = index["obligations"]["target"]
-    keys = [
-        key
-        for key, app in index["applications"].items()
-        if app["result_ref"] == owner
-        and app["argument_ref"] == candidate
-        and app["obligation_id"] == "target"
-        and app["obligation_version"] == target["version"]
-        and app["target"] == index["target"]
-    ]
-    if not keys:
-        return {}
-    if phase == "VERIFY":
-        return dict.fromkeys(keys, "")
+        checked[candidate] = (owner, "" if phase == "VERIFY" else state["last_verification_ref"])
 
-    from pace.contracts.proof.binding import resolve_verification
-
-    checkpoint = read_json(root, state["last_verification_ref"])
-    if (
-        checkpoint["specialist_result_ref"] != owner
-        or checkpoint["round_index"] != state["round_index"]
-    ):
-        raise ValueError("whole proof verification belongs to a different handoff")
-    receipt = checkpoint["verification"]
-    resolved = resolve_verification(
-        root,
-        receipt,
-        target_contract_id=state["target_contract_id"],
-        candidate_ref=candidate,
-    )
-    if resolved["status"] != "PASS":
-        return {}
-    if resolved["binding"]["target_contract_ref"] != index["target"]["ref"]:
-        return {}
-    return dict.fromkeys(keys, receipt["verification_binding_ref"])
+    routes = {}
+    target_complete = False
+    for candidate, (owner, envelope) in checked.items():
+        keys = [
+            key for key, app in index["applications"].items()
+            if app["result_ref"] == owner and app["argument_ref"] == candidate
+            and app["obligation_id"] == "target"
+            and app["obligation_version"] == index["obligations"]["target"]["version"]
+            and app["target"] == index["target"]
+        ]
+        if not envelope:
+            routes.update(dict.fromkeys(keys, ""))
+            continue
+        checkpoint = read_json(root, envelope)
+        if (
+            checkpoint["specialist_result_ref"] != owner
+            or Path(owner).parent.name != f"round{checkpoint['round_index']}"
+        ):
+            raise ValueError("whole proof verification belongs to a different handoff")
+        receipt = checkpoint["verification"]
+        resolved = resolve_verification(
+            root, receipt, target_contract_id=state["target_contract_id"], candidate_ref=candidate
+        )
+        if (
+            resolved["status"] == "PASS"
+            and resolved["binding"]["target_contract_ref"] == index["target"]["ref"]
+        ):
+            routes.update(dict.fromkeys(keys, receipt["verification_binding_ref"]))
+            if resolved["auditor"].get("target_complete") is True:
+                target_complete = True
+    return routes, target_complete
 
 
 def refresh_application_memory(root: Path) -> None:
@@ -605,7 +629,7 @@ def refresh_application_memory(root: Path) -> None:
     if not enabled(root):
         return
     index = read_json(root, RESEARCH_INDEX_REF)
-    whole_routes = whole_proof_application_routes(root, index)
+    whole_routes, target_complete = whole_proof_reviews(root, index)
     for key, app in index["applications"].items():
         if app.get("status") == "REVIEWED_AS_WHOLE":
             app["status"] = "PROPOSED"
@@ -620,7 +644,6 @@ def refresh_application_memory(root: Path) -> None:
                 check_binding(root, row)
         except (ValueError, OSError):
             app["status"] = "INVALIDATED"
-            obligation["status"] = "OPEN"
             continue
         if whole_ref := whole_routes.get(key):
             app.update(status="REVIEWED_AS_WHOLE", whole_verification_ref=whole_ref)
@@ -651,25 +674,16 @@ def refresh_application_memory(root: Path) -> None:
             review_ref=ref,
             review_text_ref=(record.get("review_binding") or {}).get("ref", ""),
         )
-        if valid:
-            obligation["status"] = "CLOSED"
-    # A rejected/invalidated application cannot erase another valid application.
-    for obligation in index["obligations"].values():
+    # A scoped application contributes evidence even when the literal target is open.
+    closed = {
+        app["obligation_id"] for app in index["applications"].values()
+        if app["status"] == "APPLICABLE" and app["obligation_id"] != "target"
+    }
+    if target_complete:
+        closed.add("target")
+    for ident, obligation in index["obligations"].items():
         disposition = obligation.get("disposition", "OPEN")
-        obligation["status"] = (
-            disposition
-            if disposition != "OPEN"
-            else (
-                "CLOSED"
-                if any(
-                    a["status"] in {"APPLICABLE", "REVIEWED_AS_WHOLE"}
-                    and a["obligation_id"] == obligation["id"]
-                    and a["obligation_version"] == obligation["version"]
-                    for a in index["applications"].values()
-                )
-                else "OPEN"
-            )
-        )
+        obligation["status"] = "CLOSED" if disposition == "OPEN" and ident in closed else disposition
     _write_json_atomic(root / RESEARCH_INDEX_REF, index)
 
 
@@ -691,7 +705,7 @@ def research_progress(index: dict) -> tuple[dict, dict]:
 
     credited = set()
     for number, attempt in enumerate(index["attempts"], 1):
-        versions = attempt.get("related_versions", attempt["obligation_versions"])
+        versions = attempt["related_versions"]
         direct = {
             ident
             for ident in attempt["obligation_ids"]

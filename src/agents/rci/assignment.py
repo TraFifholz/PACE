@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 
 from pace.agents.director.dispatch import SpecialistAdapterResult
-from pace.artifacts.workspace import _write_text_atomic, work_ref
+from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, work_ref
+from pace.runtime.prompts import standard_workflow
 from pace.runtime.semantic import diagnostic_messages
 
 from .phase_runner import RciPhaseRunner
@@ -104,17 +105,33 @@ def build_rci_handler(*, llm, workdir):
             or kwargs["context"]["assignment_ref"]
         )
         sections.append("## Current question\n" + link(problem_ref))
-        if saved["evidence_refs"]:
-            latest = saved["evidence_refs"][-1]
-            sections.append("## Latest original research note\n" + link(latest))
-        if saved["manuscript_refs"]:
-            sections.append(
-                "## Manuscripts for independent verification\n"
-                + "\n".join(map(link, saved["manuscript_refs"]))
-            )
+        concise = standard_workflow(root)
+        evidence = saved["evidence_refs"]
+        visible = refs
+        derivations = dict(saved["critic_derivations"])
+        if concise:
+            evidence = [ref for ref in evidence if not is_rci_critic_material(ref)]
+            visible = [ref for ref in refs if Path(ref).suffix == ".md" and not is_rci_critic_material(ref)]
+            if saved.get("handoff_note"):
+                sections.append("## Next research step\n" + saved["handoff_note"])
+                # Selecting the outer handoff gives its closing review, even
+                # when a single dispatch explored several different mechanisms.
+                derivations[kwargs["output_ref"]] = [saved["evidence_refs"][-1]]
+            elif evidence and evidence[-1] in derivations:
+                derivations[kwargs["output_ref"]] = derivations[evidence[-1]]
+        manuscripts = saved["manuscript_refs"]
+        if evidence and (not concise or evidence[-1] not in {problem_ref, *manuscripts}):
+            sections.append("## Latest original research note\n" + link(evidence[-1]))
+        if manuscripts:
+            title = "Original manuscripts" if concise else "Manuscripts for independent verification"
+            sections.append(f"## {title}\n" + "\n".join(map(link, manuscripts)))
         if saved["failure"]:
             sections.append("## Missing input\n" + saved["failure"]["message"])
-        sections.append("## Original phase files\n" + "\n".join(map(link, refs)))
+        if concise:
+            linked = {problem_ref, *saved["manuscript_refs"], *evidence[-1:]}
+            visible = [ref for ref in visible if ref not in linked]
+        if visible:
+            sections.append("## Original phase files\n" + "\n".join(map(link, visible)))
         _write_text_atomic(output, "\n\n".join(sections) + "\n")
 
         result = {
@@ -128,7 +145,7 @@ def build_rci_handler(*, llm, workdir):
             "research_problem_ref": problem_ref,
             "manuscript_refs": saved["manuscript_refs"],
             "manuscript_dependencies": saved["manuscript_dependencies"],
-            "critic_derivations": saved["critic_derivations"],
+            "critic_derivations": derivations,
         }
         if kwargs.get("on_accept"):
             kwargs["on_accept"](result)

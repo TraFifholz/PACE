@@ -24,7 +24,7 @@ from pace.contracts.research.memory import (
     read_json,
 )
 from pace.runtime.json_values import as_dict
-from pace.runtime.prompts import render_prompt_template
+from pace.runtime.prompts import standard_workflow, render_prompt_template, standard_research
 from pace.runtime.schema import closed_object
 from pace.runtime.semantic import (
     SemanticCallSpec,
@@ -33,6 +33,10 @@ from pace.runtime.semantic import (
     semantic_call,
     validate_semantic_payload,
 )
+
+
+def _application_scope(request):
+    return request["review_obligation_ids"] if request.get("schema_version") == "research_reporter_request/v3" else request["obligation_ids"]
 
 
 def reporter_schema(request=None):
@@ -57,17 +61,20 @@ def reporter_schema(request=None):
         )
     )
     arguments = [ref for ref in arguments if not application_source_error(ref)]
+    compact = (request or {}).get("schema_version") == "research_reporter_request/v3"
     dependencies = [
         row["ref"]
         for row in (request or {}).get("bindings", [])
-        if not application_source_error(row["ref"])
+        if not application_source_error(row["ref"], commissioned=compact)
+        and not (compact and request.get("candidate_ref")
+                 and Path(row["ref"]).parent == Path(request["candidate_ref"]).parent / "verification")
     ]
     application = closed_object(
         {
             "id": text,
             "obligation_id": (
-                {**text, "enum": request["obligation_ids"]}
-                if request and request.get("obligation_ids")
+                {**text, "enum": _application_scope(request)}
+                if request and request.get("obligation_ids") and _application_scope(request)
                 else text
             ),
             "argument_ref": reference(arguments),
@@ -104,6 +111,7 @@ def reporter_schema(request=None):
     )
     if request is not None and (
         not arguments or request.get("execution_mode") == "proof"
+        or (compact and not _application_scope(request))
     ):
         delta["properties"]["applications"]["maxItems"] = 0
         delta["properties"]["attempt"]["properties"]["outcome"]["enum"] = sorted(
@@ -127,7 +135,66 @@ def reporter_schema(request=None):
     schema = closed_object({"summary": text, "delta": delta, "finding_refs": findings})
     # Nomination is optional when this handoff has no standalone result.
     schema["required"].remove("finding_refs")
+    if request and request.get("schema_version") == "research_reporter_request/v3":
+        for key in ("schema_version", "branch_id", "obligation_ids"):
+            del delta["properties"][key]
+            delta["required"].remove(key)
+        if request.get("default_change_ref"):
+            del delta["properties"]["change_ref"]
+            delta["required"].remove("change_ref")
+        delta["required"].remove("applications")
+        attempt = delta["properties"]["attempt"]
+        attempt["required"] = ["outcome"]
+        for key in ("obstacle_ref", "reopen_condition_ref"):
+            attempt["properties"][key] = {
+                **reference(["@change", *originals]),
+                "description": "Use @change for the current original, or select another cited file. Omit when absent.",
+            }
+        del application["properties"]["id"]
+        application["required"].remove("id")
+        if request.get("author_submitted"):
+            findings["maxItems"] = 0
     return schema
+
+
+def _number_applications(rows):
+    """Use the mathematical inputs as identity, irrespective of premise order."""
+    numbered = {}
+    for row in rows:
+        ident = digest([row["obligation_id"], row["argument_ref"], sorted(row["premise_refs"])])
+        numbered.setdefault(ident, {**row, "id": ident})
+    return list(numbered.values())
+
+
+def _committed_payload(payload, request):
+    """Fill deterministic work-order fields only after validating the wire receipt."""
+    if request.get("schema_version") != "research_reporter_request/v3":
+        return payload
+    delta = payload["delta"]
+    change = request.get("default_change_ref") or delta["change_ref"]
+    attempt = delta["attempt"]
+    nominations = list(request["manuscript_refs"] if request.get("author_submitted") else ())
+    nominations.extend(payload.get("finding_refs", ()))
+    if request.get("addendum_ref") == change and attempt["outcome"] in {"LOCAL_RESULT", "APPLICATION_PROPOSED"}:
+        nominations.append(change)
+    return {
+        "summary": payload["summary"],
+        "delta": {
+            "schema_version": "research_delta/v1",
+            "branch_id": request["branch_id"],
+            "obligation_ids": request["obligation_ids"],
+            "change_ref": change,
+            "applications": _number_applications([*request.get("bound_applications", ()), *delta.get("applications", [])]),
+            "attempt": {
+                "outcome": "APPLICATION_PROPOSED" if request.get("bound_applications") else attempt["outcome"],
+                **{
+                    key: change if attempt.get(key) == "@change" else attempt.get(key, "")
+                    for key in ("obstacle_ref", "reopen_condition_ref")
+                },
+            },
+        },
+        "finding_refs": list(dict.fromkeys(nominations)),
+    }
 
 
 def _saved_response(root, folder):
@@ -182,6 +249,13 @@ def _preserves_reported_content(
     summary = original.get("summary")
     if isinstance(summary, str) and summary.strip() and repaired["summary"] != summary:
         return False
+    if request.get("schema_version") == "research_reporter_request/v3":
+        refs = original.get("finding_refs", [])
+        if isinstance(refs, list):
+            allowed = set(request.get("manuscript_refs", request["original_refs"]))
+            fixed_refs = {ref for ref in refs if isinstance(ref, str) and ref in allowed}
+            if not fixed_refs.issubset(repaired.get("finding_refs", [])) or len(repaired.get("finding_refs", [])) > len(refs):
+                return False
     delta = original.get("delta")
     if not isinstance(delta, dict):
         return True
@@ -191,17 +265,30 @@ def _preserves_reported_content(
     applications = delta.get("applications")
     fixed = []
     seen = set()
+    compact = request.get("schema_version") == "research_reporter_request/v3"
+    unresolved = request.get("unresolved_uses", ())
     if not applications_forbidden and isinstance(applications, list):
         for row in applications:
             row = as_dict(row)
             identity = row.get("id")
             obligation = row.get("obligation_id")
             anchor = {}
-            if isinstance(identity, str) and identity.strip() and identity not in seen:
+            if obligation in _application_scope(request):
+                anchor["obligation_id"] = obligation
+            if compact:
+                if not anchor:
+                    continue  # Out-of-scope proposals can be removed in a correction.
+                if row.get("argument_ref") in request.get("manuscript_refs", request["original_refs"]):
+                    anchor["argument_ref"] = row["argument_ref"]
+                allowed = {r["ref"] for r in request["bindings"] if not application_source_error(r["ref"], commissioned=True)}
+                premises = row.get("premise_refs")
+                if isinstance(premises, list) and all(isinstance(p, str) and p in allowed for p in premises):
+                    requested = [r for r in unresolved if r["obligation_id"] == obligation]
+                    if not requested or any("premise_refs" not in r or set(premises) == set(r["premise_refs"]) for r in requested):
+                        anchor["premise_refs"] = set(premises)
+            elif isinstance(identity, str) and identity.strip() and identity not in seen:
                 anchor["id"] = identity
                 seen.add(identity)
-            if obligation in request["obligation_ids"]:
-                anchor["obligation_id"] = obligation
             if anchor:
                 fixed.append(anchor)
     if (
@@ -218,9 +305,9 @@ def _preserves_reported_content(
         return False
     if applications_forbidden or not isinstance(applications, list):
         return True
-    repaired_applications = repaired_delta["applications"]
+    repaired_applications = repaired_delta.get("applications", [])
     return len(fixed) == len(repaired_applications) and all(
-        all(new[field] == value for field, value in anchor.items())
+        all((set(new[field]) if field == "premise_refs" else new[field]) == value for field, value in anchor.items())
         for anchor, new in zip(fixed, repaired_applications)
     )
 
@@ -243,7 +330,7 @@ def _receipt_diagnostics(payload, schema, obligation_ids):
     summary = value.get("summary")
     if isinstance(summary, str) and not summary.strip():
         error("/summary", "A nonblank progress summary is required.")
-    applications = delta.get("applications")
+    applications = delta.get("applications", [])
     if not isinstance(applications, list):
         return errors
     if (
@@ -254,6 +341,7 @@ def _receipt_diagnostics(payload, schema, obligation_ids):
             "/delta/attempt/outcome",
             "APPLICATION_PROPOSED requires an application in this receipt.",
         )
+    needs_id = "id" in schema["properties"]["delta"]["properties"]["applications"]["items"]["properties"]
     seen = set()
     for index, row in enumerate(applications):
         row = as_dict(row)
@@ -266,12 +354,12 @@ def _receipt_diagnostics(payload, schema, obligation_ids):
         )
         if has_id:
             seen.add(identity)
-        if not has_id and row.get("obligation_id") not in obligation_ids:
+        if needs_id and not has_id and row.get("obligation_id") not in obligation_ids:
             error(
                 pointer,
                 "Omit this proposal: it has neither a usable identity nor an assigned obligation.",
             )
-        elif not has_id:
+        elif needs_id and not has_id:
             error(pointer + "/id", "Use a unique nonblank application identity.")
         premises = row.get("premise_refs")
         if isinstance(premises, list) and all(isinstance(ref, str) for ref in premises):
@@ -319,6 +407,174 @@ def _project_reporter_delivery(root: Path, folder: Path, saved: dict) -> None:
             _write_text_atomic(path, content)
 
 
+def _submitted_originals(result, folder):
+    """Eligible mathematical manuscripts for both commissioned and Reporter-selected uses."""
+    main = result["deliverable_ref"]
+    published = set(result.get("published_refs", ()))
+    refs = list(result.get("manuscript_refs", ()))
+    if result["agent_id"] == "prover":
+        refs = [main]
+    elif result["agent_id"] == "research":
+        refs = [main, *refs, *(r for r in result.get("published_refs", ()) if Path(r).parent == folder / "findings")]
+    return [r for r in dict.fromkeys(refs) if (r == main or r in published)
+            and Path(r).is_relative_to(folder) and Path(r).suffix == ".md" and not application_source_error(r)]
+
+
+def _bound_uses(context, route, result, originals):
+    """Match commissioned checks only to the exact original and frozen premises."""
+    known = {row["ref"] for row in context["bindings"]}
+    rows, unresolved = [], []
+    for use in route.get("review_uses", ()):
+        ident, refs = use["obligation_id"], use.get("premise_refs")
+        if result["agent_id"] == "prover" and ident == "target":
+            continue  # The bound Auditor and Kernel verdict owns the root.
+        if ident not in route["review_obligation_ids"] or any(ref not in known or application_source_error(ref, commissioned=True) for ref in refs or ()):
+            raise ValueError("Requested use differs from its frozen scope or premises")
+        if refs is None:
+            unresolved.append(use)
+            continue
+        matches = originals
+        declared = result.get("manuscript_dependencies", {})
+        if len(matches) > 1 or any(ref in declared for ref in matches):
+            matches = [ref for ref in originals if ref in declared and set(declared[ref]) == set(refs)]
+        if len(matches) != 1:
+            unresolved.append(use)
+            continue
+        rows.append({"obligation_id": ident, "argument_ref": matches[0], "premise_refs": refs})
+    return _number_applications(rows), unresolved
+
+
+def _candidate_progress(root, result_ref, context, route, original, applications, unresolved):
+    """Record the bound verdict, or send a separate eligible use to Reporter."""
+    folder = Path(result_ref).parent
+    envelope_ref = str(folder / "verification/verification.json")
+    if not (root / envelope_ref).is_file():
+        raise ValueError("Whole-candidate review must finish before its progress handoff")
+    envelope = read_json(root, envelope_ref)
+    if envelope["specialist_result_ref"] != result_ref:
+        raise ValueError("Whole-candidate verdict belongs to another handoff")
+    from pace.contracts.proof.binding import resolve_verification
+
+    verified = resolve_verification(
+        root, envelope["verification"], candidate_ref=original,
+        target_contract_id=read_json(root, work_ref(root, "input/target_contract.json"))["contract_id"],
+    )
+    requested = [row["obligation_id"] for row in route["review_uses"]] if route.get("review_uses") else route["review_obligation_ids"]
+    if verified["status"] == "PASS" and (unresolved or (any(o != "target" for o in requested) and not applications)):
+        return None  # A separate proposed use still needs interpretation.
+    passed = verified["status"] == "PASS"
+    coverage = "covers the full target" if verified["auditor"].get("target_complete") else "has partial target coverage"
+    summary = (f"The independently accepted manuscript {coverage}." if passed else
+               "The candidate needs repair. See the independent review for the outstanding issue.")
+    location = verified["kernel"].get("proof_location")
+    if isinstance(location, str) and location.strip():
+        summary += " " + location
+    summary += " [Independent review](verification/verification_report.json)."
+    return _save_direct_progress(root, result_ref, context, original,
+        "LOCAL_RESULT" if passed else "NOT_ESTABLISHED", summary, [], [envelope_ref,
+        envelope["verification"]["verification_ref"], envelope["verification"]["verification_binding_ref"]],
+        applications=applications if passed else ())
+
+
+def _direct_progress(root, result_ref, result, context, route, applications, unresolved):
+    """Record one unambiguous author handoff through the usual memory receipt."""
+    folder = Path(result_ref).parent
+    original = result["deliverable_ref"]
+    handoff_note = ""
+    sources = []
+    if result["agent_id"] == "prover":
+        return _candidate_progress(root, result_ref, context, route, original, applications, unresolved)
+    if unresolved:
+        return None
+    if result["agent_id"] == "rci" and result.get("reason_code") == "independent_review":
+        refs = result["manuscript_refs"]
+        if not refs or any(is_rci_critic_material(ref) or ref not in result["published_refs"]
+                           or not Path(ref).is_relative_to(folder) for ref in refs):
+            raise ValueError("Direct review requires this RCI assignment's submitted originals")
+        eligible = route["review_obligation_ids"]
+        if eligible and not applications:
+            task = read_json(root, context["assignment_ref"])
+            purpose = read_json(root, task["director_decision_ref"])["next_step_kind"]
+            if purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible):
+                return None  # Preserve a commissioned applicability judgment.
+        return _save_direct_progress(root, result_ref, context, refs[-1], "LOCAL_RESULT",
+            "RCI submitted its original argument for independent review.", refs, refs, applications=applications)
+    if applications:
+        if result["agent_id"] != "research":
+            original = applications[0]["argument_ref"]
+        return _save_direct_progress(root, result_ref, context, original, "APPLICATION_PROPOSED",
+            "The assigned use is queued for independent review.",
+            [original] if context.get("strengthening_base") else [], sources, applications=applications)
+    single_research = result["agent_id"] == "research" and (
+        context.get("direct_progress") or not route["review_obligation_ids"]
+    )
+    if not context.get("direct_progress") and not single_research:
+        return None
+    if result["agent_id"] == "rci":
+        if result.get("manuscript_refs"):
+            return None  # A submitted mechanism or several candidates need selection.
+        outcome_ref = next((r for r in result.get("published_refs", ())
+                            if Path(r).match("rci/attempt_*/outcome.json")), None)
+        if not outcome_ref:
+            return None
+        outcome = read_json(root, outcome_ref)
+        authors = list(dict.fromkeys(r for r in outcome["evidence_refs"] if not is_rci_critic_material(r)))
+        if outcome["outcome"] != "HANDOFF" or outcome["reason"] != "research_handoff" or len(authors) != 1:
+            return None
+        original = authors[0]
+        if original not in result["published_refs"] or not Path(original).is_relative_to(folder):
+            return None
+        sources.append(outcome_ref)
+        handoff_note = outcome.get("handoff_note", "").strip()
+    elif result["agent_id"] != "research" or set(result.get("manuscript_refs", ())) - {original} or any(
+        Path(r).parent == folder / "findings" for r in result.get("published_refs", ())
+    ):
+        return None
+    from pace.contracts.research.memory import public_file
+
+    # Retain an explicit result or obstruction when supplied. An ordinary
+    # single manuscript otherwise carries only a neutral delivery record.
+    paragraph = public_file(root, original).read_text().rstrip().rsplit("\n\n", 1)[-1]
+    outcome, sep, summary = paragraph.partition(": ")
+    if outcome not in {"LOCAL_RESULT", "METHOD_OBSTRUCTION"} or not sep or not summary.strip():
+        if not single_research:
+            return None
+        outcome = "MANUSCRIPT_DELIVERED"
+        summary = "Research delivered the assigned manuscript. Its result and open questions are recorded in the original."
+    nominations = []
+    if context.get("strengthening_base") and outcome in {"LOCAL_RESULT", "MANUSCRIPT_DELIVERED"}:
+        nominations.append(original)
+    if handoff_note:
+        summary += "\n\nRCI next step: " + handoff_note
+    return _save_direct_progress(root, result_ref, context, original, outcome, summary, nominations, sources)
+
+
+def _save_direct_progress(root, result_ref, context, original, outcome, summary, nominations, sources, *, applications=()):
+    folder = Path(result_ref).parent
+    if applications:
+        outcome = "APPLICATION_PROPOSED"
+        sources = [*sources, *(r for app in applications for r in (app["argument_ref"], *app["premise_refs"]))]
+    obstacle = original if outcome == "METHOD_OBSTRUCTION" else ""
+    delta = {
+        "schema_version": "research_delta/v1", "obligation_ids": context["obligation_ids"],
+        "branch_id": context["branch_id"], "change_ref": original, "applications": list(applications),
+        "attempt": {"outcome": outcome, "obstacle_ref": obstacle, "reopen_condition_ref": obstacle},
+    }
+    payload = {"summary": summary + f"\n\nOriginal: [{Path(original).name}]({os.path.relpath(original, folder)}).",
+               "delta": delta, "finding_refs": list(nominations)}
+    if applications:
+        frozen = read_json(root, context["route_context"]["ref"])
+        prepare_delta_payload(root, delta, {row["id"]: row for row in frozen["obligations"]},
+                              local_result_ref=result_ref)
+    saved = {"schema_version": "research_reporter/v1", "producer": "host",
+             "authority": "SEARCH_CONTEXT_ONLY", "result_ref": result_ref, "payload": payload,
+             "bindings": [binding(root, r) for r in dict.fromkeys((result_ref, str(folder / "assignment/context.json"), *sources, original))]}
+    saved["receipt_id"] = digest(saved)
+    _write_json_atomic(root / folder / "reporter_result.json", saved)
+    _project_reporter_delivery(root, folder, saved)
+    return saved
+
+
 def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None:
     root = Path(workdir)
     result = read_json(root, result_ref)
@@ -338,7 +594,16 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             "Reporter requires the saved task context; do not reconstruct it from the current route"
         )
     request_ref = str(folder / "reporter_request.json")
+    compact = standard_research(root)
+    version = "research_reporter_request/v3" if compact else "research_reporter_request/v1"
+    route = read_json(root, context["route_context"]["ref"])
     if not (root / request_ref).is_file():
+        if compact:
+            submitted = _submitted_originals(result, folder)
+            applications, unresolved = _bound_uses(context, route, result, submitted)
+            direct = _direct_progress(root, result_ref, result, context, route, applications, unresolved)
+            if direct is not None:
+                return direct
         # Read this handoff and its direct dependencies, not the complete historical archive.
         originals = [result["deliverable_ref"], *result.get("published_refs", ())]
         originals = list(
@@ -350,6 +615,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 and not is_rci_critic_material(r)
             )
         )
+        mode = read_json(root, work_ref(root, "state/research_execution_policy.json")).get("mode", "research")
         required = originals
         if result["agent_id"] == "rci":
             required = [
@@ -365,14 +631,12 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             for ref in result.get("manuscript_dependencies", {}).get(manuscript, ())
             if not is_rci_critic_material(ref)
         ]
-        from pace.runtime.prompts import standard_workflow
 
         task_inputs = context["required_refs"]
         optional = list(context["archive_refs"])
         focused = standard_workflow(root)
         route_ref = context["route_context"]["ref"]
         if focused:
-            route = read_json(root, context["route_context"]["ref"])
             # Frozen aliases preserve the exact statement/scope dispatched to the author.
             scopes = {
                 r[key]
@@ -397,6 +661,11 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             ]
             if result["agent_id"] == "rci":
                 changes = [ref for ref in originals if Path(ref).name == "change.md"]
+                if compact:
+                    outcome = next((ref for ref in originals if Path(ref).match("rci/attempt_*/outcome.json")), None)
+                    if outcome:
+                        # A phase can bind its change directly to the manuscript it wrote.
+                        changes = [ref for ref in read_json(root, outcome)["evidence_refs"] if ref in originals]
                 required = [
                     result["deliverable_ref"],
                     *changes[-1:],
@@ -428,10 +697,29 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 ]
             )
         )
+        handoff = {}
+        if compact:
+            if unresolved:
+                handoff["unresolved_uses"] = unresolved
+                route["review_obligation_ids"] = list(dict.fromkeys(row["obligation_id"] for row in unresolved))
+                if applications:
+                    handoff["bound_applications"] = applications
+            if result["agent_id"] == "rci" and result.get("reason_code") == "independent_review":
+                handoff["author_submitted"] = True
+            if result["agent_id"] == "prover":
+                route["review_obligation_ids"] = [o for o in route["review_obligation_ids"] if o != "target"]
+                envelope = read_json(root, str(folder / "verification/verification.json"))["verification"]
+                refs.append(envelope["verification_ref"])
+                verdict = read_json(root, envelope["verification_binding_ref"])
+                archives.extend((verdict["auditor_ref"], verdict["kernel_ref"]))
+            if context.get("strengthening_base"):
+                handoff["addendum_ref"] = result["deliverable_ref"]
+            if handoff.get("addendum_ref") or result["agent_id"] == "prover" or len(originals) == 1:
+                handoff["default_change_ref"] = result["deliverable_ref"]
         _write_json_atomic(
             root / request_ref,
             {
-                "schema_version": "research_reporter_request/v1",
+                "schema_version": version,
                 **(
                     {
                         "focused": True,
@@ -444,21 +732,14 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 "candidate_ref": result["deliverable_ref"]
                 if result["agent_id"] == "prover"
                 else "",
-                "execution_mode": read_json(
-                    root, work_ref(root, "state/research_execution_policy.json")
-                ).get("mode", "research"),
+                "execution_mode": mode,
+                **handoff,
                 "obligation_ids": context["obligation_ids"],
                 "branch_id": context["branch_id"],
                 "original_refs": originals,
-                **(
-                    {
-                        "manuscript_refs": [
-                            r for r in result.get("manuscript_refs", ()) if r in originals
-                        ]
-                    }
-                    if result["agent_id"] == "rci" or "manuscript_refs" in result
-                    else {}
-                ),
+                **({"manuscript_refs": [r for r in submitted if r in originals]} if compact else
+                   {"manuscript_refs": [r for r in result.get("manuscript_refs", ()) if r in originals]}
+                   if "manuscript_refs" in result or result["agent_id"] == "rci" else {}),
                 "required_refs": refs,
                 "archive_refs": archives,
                 "bindings": [
@@ -468,12 +749,14 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             },
         )
     request = read_json(root, request_ref)
+    if (request["schema_version"] != version or request["result_ref"] != result_ref
+            or request["context"]["ref"] != str(folder / "assignment/context.json")):
+        raise ValueError("Reporter request does not match the assigned handoff and protocol")
     frozen_bindings = {row["ref"]: row for row in request["bindings"]}
     frozen_bindings[request["context"]["ref"]] = request["context"]
     for row in frozen_bindings.values():
         check_binding(root, row)
-    frozen = read_json(root, context["route_context"]["ref"])
-    obligations = {row["id"]: row for row in frozen["obligations"]}
+    obligations = {row["id"]: row for row in route["obligations"]}
     schema = reporter_schema(request)
     applications = schema["properties"]["delta"]["properties"]["applications"]
     applications_forbidden = applications.get("maxItems") == 0
@@ -483,7 +766,7 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
     def validate(payload):
         # Report every invalid reference in one correction, rather than stopping
         # at the first failing filesystem lookup. Enums use the frozen manifest.
-        errors = _receipt_diagnostics(payload, schema, request["obligation_ids"])
+        errors = _receipt_diagnostics(payload, schema, _application_scope(request))
         if errors:
             return errors
         if isinstance(original_payload, dict) and not _preserves_reported_content(
@@ -496,9 +779,17 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
                 {
                     "reason_code": "reporter_repair_changed_content",
                     "json_pointer": "/",
-                    "message": "Preserve the valid summary, outcome and application identities from the original receipt.",
+                    "message": "Preserve the valid summary, outcome, review nominations and application identities from the original receipt.",
                 }
             ]
+        if remaining := request.get("unresolved_uses"):
+            unbound = {row["obligation_id"] for row in remaining if "premise_refs" not in row}
+            pairs = {(row["obligation_id"], tuple(sorted(row["premise_refs"]))) for row in remaining if "premise_refs" in row}
+            if any(row["obligation_id"] not in unbound and (row["obligation_id"], tuple(sorted(row["premise_refs"]))) not in pairs
+                   for row in payload["delta"].get("applications", [])):
+                return [{"reason_code": "reporter_changed_premises", "json_pointer": "/delta/applications",
+                         "message": "Match the requested obligation and premise set in unresolved_uses."}]
+        payload = _committed_payload(payload, request)
         try:
             for row in frozen_bindings.values():
                 check_binding(root, row)
@@ -560,11 +851,13 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
     def accept(payload):
         # Commit before event publication. A replay only restores these exact projections.
         nonlocal accepted
+        payload = _committed_payload(payload, request)
         delta = payload["delta"]
         if (
             request.get("focused")
             and delta["attempt"]["outcome"] in {"NOT_ESTABLISHED", "CONTEXT_GAP"}
             and not delta["applications"]
+            and not request.get("author_submitted")
             and delta["change_ref"] in payload.get("finding_refs", ())
         ):
             # Keep the incomplete argument as an original. Other standalone
@@ -649,18 +942,20 @@ def run_research_reporter(*, llm, workdir: Path, result_ref: str) -> dict | None
             list(reply.diagnostics),
         )
         original_payload = payload
-        for row in _receipt_diagnostics(payload, schema, request["obligation_ids"]):
+        for row in _receipt_diagnostics(payload, schema, _application_scope(request)):
             if row not in diagnostics:
                 diagnostics.append(row)
 
     # A path correction is a control task. Supply the previous receipt, all
     # diagnostics and exact allowed paths in the schema, not the entire library.
     correction = render_prompt_template(
-        "reporter/receipt_correction.md",
+        "reporter/decision_correction.md" if request.get("schema_version") == "research_reporter_request/v3" else "reporter/receipt_correction.md",
         workdir=root,
         receipt_ref=raw_ref,
-        branch_id=repr(request["branch_id"]),
-        obligation_ids=repr(request["obligation_ids"]),
+        **({} if request.get("schema_version") == "research_reporter_request/v3" else {
+            "branch_id": repr(request["branch_id"]),
+            "obligation_ids": repr(request["obligation_ids"]),
+        }),
         proof_constraint=(
             "This handoff requires applications=[]. Remove any inadmissible applications "
             "and replace APPLICATION_PROPOSED with the outcome supported by the handoff. "
@@ -719,11 +1014,25 @@ def build_instructions(
         workdir=workdir,
         role="RESEARCH_REPORTER",
         resources=resources,
-        refs=("reporter/role.md", "shared/findings_identity.md"),
+        refs=(
+            "reporter/decision_role.md" if mode == "research" and standard_workflow(workdir)
+            else "reporter/role.md",
+            "shared/findings_identity.md",
+        ),
     )
 
 
 def build_prompt(*, workdir: Path, request_ref: str, request: dict) -> str:
+    if request.get("schema_version") == "research_reporter_request/v3":
+        prompt = render_prompt_template(
+            "reporter/decision_task.md", workdir=workdir,
+            eligible=", ".join(request["review_obligation_ids"]) or "(none)",
+            required_refs="\n".join(f"- `{ref}`" for ref in request["required_refs"]),
+            request_ref=request_ref,
+        )
+        if request.get("unresolved_uses"):
+            prompt += "\nMatch each requested use to its original. Keep specified premises and identify any omitted premises: " + json.dumps(request["unresolved_uses"], ensure_ascii=False)
+        return prompt
     if request.get("focused"):
         return render_prompt_template(
             "reporter/focused_task.md",

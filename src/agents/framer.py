@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pace.agents.director.context import task_context
 from pace.agents.prompt_composer import (
     build_specialist_assembly,
     delivery_instruction,
@@ -38,7 +39,9 @@ def build_prompt(
     output_ref: str,
     manifest_ref: str,
 ):
+    frozen = task_context(workdir, output_ref)
     return build_specialist_assembly(
+        frozen=frozen,
         workdir=workdir,
         decision=decision,
         target_contract_id=target_contract_id,
@@ -52,11 +55,5 @@ def build_prompt(
             "shared/contracts/research.md",
             "shared/artifact_writing.md",
         ),
-        delivery_task=delivery_instruction(workdir, output_ref),
+        delivery_task=delivery_instruction(workdir, frozen),
     )
-
-
-def run(*, llm: Any, workdir: Path, **kwargs):
-    from pace.agents.director.dispatch import run_specialist
-
-    return run_specialist(llm=llm, workdir=workdir, agent_id="framer", **kwargs)

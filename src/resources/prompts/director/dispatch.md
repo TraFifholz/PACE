@@ -45,8 +45,9 @@ derivation or discovery beyond that source analysis.
 
 In research mode, use the first Survey to cover the literature needs already
 apparent from the target and the Orientation brief. Reuse acquired originals.
-After the initial Survey, request another only for decisive missing primary
-text. Follow the Host's retrieval setting and the Survey calling guide.
+Use the Survey calling guide and current Survey budget instructions to decide
+whether a follow-up will change the next mathematical decision. Follow the
+Host's retrieval setting.
 
 Choose specialists by the work required and its research depth:
 

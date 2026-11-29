@@ -27,22 +27,21 @@ def standard_workflow(workdir: Path, *, turn_id: str | None = None) -> bool:
     return _standard_manifest(json.loads(path.read_text(encoding="utf-8")))
 
 
+def standard_research(workdir: Path) -> bool:
+    policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
+    return (policy.is_file() and json.loads(policy.read_text())["mode"] == "research"
+            and standard_workflow(workdir))
+
+
 def _standard_manifest(manifest: dict) -> bool:
     if not isinstance(manifest, dict):
         raise ValueError("resource snapshot manifest must be a JSON object")
     variant = manifest.get("resource_variant")
-    standard = variant == "standard"
-    if (
-        variant not in {"standard", "weak"}
-        or manifest.get("verification_policy")
-        != ("on_demand/v1" if standard else "detailed/v1")
-        or manifest.get("workflow_profile") != ("compact/v1" if standard else None)
-        or manifest.get("kernel_receipt") != ("concise/v1" if standard else None)
-    ):
-        raise ValueError(
-            "unsupported resource snapshot protocol; start a new turn with current resources"
-        )
-    return standard
+    if (manifest.get("schema_version") != "resource_snapshot/v1"
+            or variant not in {"standard", "weak"}
+            or manifest.get("verification_policy") != ("on_demand/v1" if variant == "standard" else "detailed/v1")):
+        raise ValueError("unsupported resource snapshot protocol; use this run's original PACE version")
+    return variant == "standard"
 
 
 def skill_index_ref(workdir: Path) -> str | None:
@@ -141,18 +140,15 @@ def materialize_run_resources(
         manifest = {
             "schema_version": "resource_snapshot/v1",
             "resource_variant": resource_variant,
+            "verification_policy": "on_demand/v1" if resource_variant == "standard" else "detailed/v1",
             "files": sorted(
                 path.relative_to(temporary).as_posix()
                 for path in temporary.rglob("*")
                 if path.is_file()
             ),
         }
-        manifest["verification_policy"] = (
-            "on_demand/v1" if resource_variant == "standard" else "detailed/v1"
-        )
         if resource_variant == "standard":
-            manifest["workflow_profile"] = "compact/v1"
-            manifest["kernel_receipt"] = "concise/v1"
+            manifest["research_handoff"] = "decision/v5"
         (temporary / "manifest.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
@@ -176,7 +172,15 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
         "templates/neurips2026/neurips_2026.sty",
         "skills/direct-proving-and-gap-closure/SKILL.md",
     }
-    _standard_manifest(manifest)
+    standard = _standard_manifest(manifest)
+    if manifest.get("research_handoff") != ("decision/v5" if standard else None):
+        raise ValueError("unsupported resource snapshot protocol; use this run's original PACE version")
+    if standard:
+        required.update({
+            "prompts/director/candidate_scope.md", "prompts/auditor/research.md",
+            "prompts/kernel/research.md", "prompts/planner/relations.md",
+            "prompts/prover/task.md", "prompts/reporter/decision_role.md",
+        })
     required.update(
         {
             "skills/README.md",
@@ -185,8 +189,7 @@ def validate_resource_snapshot(destination: Path, *, resource_variant: str) -> N
         }
     )
     if (
-        manifest.get("schema_version") != "resource_snapshot/v1"
-        or manifest.get("resource_variant") != resource_variant
+        manifest.get("resource_variant") != resource_variant
         or not isinstance(manifest.get("files"), list)
         or not required.issubset(manifest["files"])
     ):

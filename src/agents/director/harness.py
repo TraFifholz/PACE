@@ -6,10 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from pace.agents.director.agent import run_global_director
-from pace.agents.director.dispatch import (
-    build_default_composer,
-    build_default_specialist_handlers,
-)
+from pace.agents.director.dispatch import build_default_specialist_handlers
+from pace.agents.prompt_composer import compose_prompt
 from pace.agents.director.findings import check_stage_findings
 from pace.agents.director.loop import DirectorLedEngine
 from pace.agents.director.state import DirectorLedEngineError, DirectorLedState
@@ -151,15 +149,13 @@ class DirectorHarness:
             materialize_run_resources(
                 ws.root, resource_variant=policy["resource_variant"]
             )
-        prepare_agent_environments(ws.root, mode=policy["mode"])
         if policy["mode"] is None:
+            prepare_agent_environments(ws.root, mode=None)
             return
         ws.write_json(
             ws.work_ref("state/research_execution_policy.json"),
             {
                 "schema_version": "research_execution_policy/v1",
-                "research_memory_version": policy["research_memory_version"],
-                "research_delta_owner": policy["research_delta_owner"],
                 "resource_variant": policy["resource_variant"],
                 "mode": policy["mode"],
                 "requested_mode": policy["requested_mode"],
@@ -171,6 +167,7 @@ class DirectorHarness:
                 "max_rounds": policy.get("max_rounds"),
             },
         )
+        prepare_agent_environments(ws.root, mode=policy["mode"])
 
     def _prepare_setup(
         self,
@@ -189,8 +186,6 @@ class DirectorHarness:
                 "problem_text": _canonical_problem_text(problem.text),
                 "phase": "RESOURCES",
                 "policy": {
-                    "research_memory_version": 1,
-                    "research_delta_owner": "reporter",
                     "resource_variant": self.config.resource_variant,
                     "max_proof_states": self.config.max_proof_states,
                     "max_calls": self.config.max_calls,
@@ -618,17 +613,14 @@ class DirectorHarness:
                 + json.dumps(diagnostics, ensure_ascii=False)
             )
 
-        specialists = build_default_specialist_handlers(llm=llm, workdir=ws.root)
-        specialists["survey"] = build_default_specialist_handlers(
-            llm=survey_llm, workdir=ws.root
-        )["survey"]
+        specialists = build_default_specialist_handlers(llm=llm, survey_llm=survey_llm, workdir=ws.root)
 
         from pace.agents.reporter import run_research_reporter
 
         return DirectorLedEngine(
             workdir=ws.root,
             director=director,
-            composer=build_default_composer(),
+            composer=compose_prompt,
             specialists=specialists,
             verifier=build_default_verifier(
                 llm=llm,

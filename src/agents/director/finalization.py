@@ -160,7 +160,7 @@ def finalize_director_led(
         or (target_error and requested_result == "PASS")
     )
     if terminal_pass:
-        owner = "PROOF"
+        owner = "DIRECTOR" if state.stop_reason == "DIRECTOR_STOP" else "PROOF"
     elif operational_error:
         owner = "INTERFACE"
     elif state_phase == "STOPPED":
@@ -533,10 +533,15 @@ def _last_candidate_state(
     ws: RunWorkspace, state: DirectorLedState
 ) -> DirectorLedState | None:
     # PASS must retain its exact winning binding, never choose a later sibling.
-    if state.terminal_result == "PASS":
+    passed = state.accepted_candidate_refs if state.terminal_result == "PASS" else ()
+    if state.terminal_result == "PASS" and not passed:
         return state
     candidates = []
-    for ref in state.completed_result_refs:
+    refs = state.completed_result_refs
+    if passed:
+        owner = str(Path(passed[-1]).with_name("agent_result.json"))
+        refs = (owner,) if owner in refs else ()
+    for ref in refs:
         if Path(ref).name != "agent_result.json" or not _existing_safe_ref(
             ws.root, ref
         ):
@@ -548,12 +553,13 @@ def _last_candidate_state(
         if (
             assignment.get("agent_id") == "prover"
             and result.get("status") == "SUCCEEDED"
+            and (not passed or result.get("deliverable_ref") == passed[-1])
         ):
             candidates.append(
                 (int(assignment["round_index"]), ref, result, assignment_ref)
             )
     if not candidates:
-        return state if state.candidate_ref else None
+        return state if state.candidate_ref and not passed else None
     index, ref, result, assignment_ref = max(candidates, key=lambda item: item[0])
     prefix = Path(ref).parent.as_posix()
     return replace(

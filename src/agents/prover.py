@@ -5,12 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pace.agents.director.context import task_context
 from pace.agents.prompt_composer import (
     build_specialist_assembly,
     delivery_instruction,
     specialist_instructions,
 )
-from pace.runtime.prompts import render_prompt_template
+from pace.runtime.prompts import render_prompt_template, standard_research
 
 
 def build_instructions(
@@ -33,16 +34,19 @@ def build_prompt(
     output_ref: str,
     manifest_ref: str,
 ):
-    from pace.agents.director.context import task_context
-
     frozen = task_context(workdir, output_ref)
+    required = set(frozen.get("required_refs", ()))
     ref, extra_task = compose_dependency_task(
         workdir=workdir,
         output_ref=output_ref,
         target_contract_id=target_contract_id,
-        selected_dependencies=frozen["selected_dependencies"] if frozen else (),
+        selected_dependencies=[row["source_ref"] for row in frozen.get("bindings", ()) if row["ref"] in required],
     )
+    delivery = ""
+    if not standard_research(workdir):
+        delivery = delivery_instruction(workdir, frozen, with_reporter=True)
     return build_specialist_assembly(
+        frozen=frozen,
         workdir=workdir,
         decision=decision,
         target_contract_id=target_contract_id,
@@ -51,20 +55,19 @@ def build_prompt(
         role_ref="prover/research.md",
         extra_inputs=(ref,),
         extra_task=extra_task,
-        delivery_task=delivery_instruction(workdir, output_ref, with_reporter=True),
+        delivery_task=delivery,
     )
 
-
-def run(*, llm: Any, workdir: Path, **kwargs):
-    from pace.agents.director.dispatch import run_specialist
-
-    return run_specialist(llm=llm, workdir=workdir, agent_id="prover", **kwargs)
 
 
 def compose_dependency_task(**kwargs: Any) -> tuple[str, str]:
     from pace.artifacts.results import write_dependency_manifest
 
-    ref, entries = write_dependency_manifest(**kwargs)
+    lean = standard_research(kwargs["workdir"])
+    ref, entries = write_dependency_manifest(**kwargs, pin_versions=lean)
+    if lean:
+        return ref, (f"Selected checked dependencies and their versioned receipts: `{ref}`."
+                     if entries else "No checked finding dependency was selected.")
     rows = [
         f"| {row['finding_id']} | `{row['source_ref']}` lines 1–{row['source_lines'][1]} | `{row['verification_ref']}` |"
         for row in entries
@@ -76,17 +79,4 @@ def compose_dependency_task(**kwargs: Any) -> tuple[str, str]:
         workdir=kwargs["workdir"],
         table="\n".join(rows),
         manifest_ref=ref,
-    )
-
-
-def build_proof_prompt(
-    *, workdir: Path, brief: str, input_refs, output_ref: str
-) -> str:
-    return render_prompt_template(
-        "shared/proof_task.md",
-        workdir=workdir,
-        brief=brief,
-        prior_turns=render_prompt_template("shared/prior_turns.md", workdir=workdir),
-        input_refs="\n".join(f"- `{ref}`" for ref in input_refs),
-        output_ref=output_ref,
     )

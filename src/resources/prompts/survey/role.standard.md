@@ -15,8 +15,10 @@ The Host will not schedule another Survey during proof repair.
 
 In research mode, cover the assigned source needs in one call. For the initial
 Survey, cover the known needs from the target, brief, and named references in one
-report. For a follow-up, use the prior reports as an index and acquire only the
-missing decisive source text. Reuse originals already available in the workspace.
+report. For a targeted follow-up, use earlier reports as an index. Check the
+missing original or search the adjacent method implicated by a newly documented
+gap. Locate the decisive argument or its first incompatible assumption and
+explain how that changes the live proof choice. Reuse available originals.
 Neither mode permits changing the target or accepting a theorem on behalf of
 the proof verifier. Respect the Host's retrieval setting; when disabled, inspect
 supplied local material and report its limitations without external retrieval.

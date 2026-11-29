@@ -93,7 +93,7 @@ def publish_finding(workdir: Path, **kwargs) -> str:
 
 
 def publish_stage_findings(
-    *, workdir: Path, completed_result_refs, accepted_candidate_ref: str = ""
+    *, workdir: Path, completed_result_refs, accepted_candidate_refs: tuple[str, ...] = ()
 ) -> None:
     """Publish only the receipts already delivered by independent turn-level checks."""
     from pace.contracts.research.memory import check_finding_record
@@ -108,12 +108,28 @@ def publish_stage_findings(
         if Path(result_ref).name != "agent_result.json":
             continue
         result = json.loads((root / result_ref).read_text())
-        if (
-            result.get("status") != "SUCCEEDED"
-            or result.get("deliverable_ref") == accepted_candidate_ref
-        ):
+        if result.get("status") != "SUCCEEDED":
             continue
         folder = root / Path(result_ref).parent
+        candidate = result["deliverable_ref"]
+        if candidate in accepted_candidate_refs:
+            from pace.contracts.proof.binding import resolve_verification
+
+            receipt = json.loads((folder / "verification/verification.json").read_text())
+            verdict = resolve_verification(
+                root, receipt["verification"], candidate_ref=candidate,
+                target_contract_id=json.loads(
+                    (root / work_ref(root, "input/target_contract.json")).read_text()
+                )["contract_id"],
+            )
+            if verdict["status"] != "PASS" or receipt["specialist_result_ref"] != result_ref:
+                raise ValueError("candidate publication requires its own accepted verification")
+            publish_finding(
+                root, source_ref=candidate,
+                verification_ref=verdict["artifact_refs"]["verification"],
+                round_index=receipt["round_index"], publication=verdict["kernel"]["publication"],
+            )
+            continue
         for ref in committed_finding_refs(root, result_ref):
             draft = root / ref
             receipt = draft.with_suffix(".verification.json")
@@ -176,8 +192,10 @@ def publish_terminal_report(ws: RunWorkspace, report: dict[str, Any]) -> dict[st
                 ws.root,
                 source_ref=refs["proof"],
                 verification_ref=refs["verification"],
-                round_index=report.get("director_state", {}).get(
-                    "round_index", report.get("proof_loops_used", 0)
+                round_index=(
+                    json.loads((ws.root / refs["candidate_verification"]).read_text())["round_index"]
+                    if report.get("execution_mode") == "research"
+                    else report.get("proof_loops_used", 0)
                 ),
                 publication=resolved["kernel"]["publication"],
             )

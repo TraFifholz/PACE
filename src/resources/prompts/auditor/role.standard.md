@@ -22,6 +22,10 @@ or assembly to the independent Kernel. RCI Critic notes supply no proof authorit
 
 {{artifact_refs}}
 
+Set `target_complete` to true only on PASS when this candidate resolves the entire
+original mathematical target, including a conclusive refutation if applicable.
+Use false for a permitted partial result with an open original obligation.
+
 Return contract_status and answer_mode using the supplied contract. On PASS give
 brief coverage and any specific kernel_hints. On FAIL cite the required clause
 and the relevant candidate passage once. Use one typed_obligations entry per

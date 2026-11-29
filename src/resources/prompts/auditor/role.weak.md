@@ -70,6 +70,10 @@ proof (proof_bound_relations) is reconstruction context, not an independent lemm
 the current candidate must re-establish it. Do not follow historical verdicts.
 
 ## Delivery
+Set `target_complete` to true only on PASS when this candidate resolves the entire
+original mathematical target, including a conclusive refutation if applicable.
+Use false for a permitted partial result with an open original obligation.
+
 Return one JSON object with an explicit contract_status=PASS or FAIL and concise
 evidence. Explain each definite failure using the original requirement and the
 candidate passage. A concise explanation without structured violations still

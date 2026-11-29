@@ -1,0 +1,3 @@
+{{common}}
+
+Write `{{folder}}/route_relations.json` with an `obligations` array containing only new or changed obligations. Use an empty array for no structural change. Each entry gives its stable id, kind (TARGET_REQUIRED or ROUTE_SUFFICIENT), parent_ids and premise_groups (alternative sets of jointly required premises). Cite the statement and its scope. The Host supplies the current route file and branch. Supply statement_ref or branch_id for a different source or branch. A missing scope_ref means the statement and scope share a passage; give scope_ref or scope_locator when they differ. Locators are separate #anchors. Preserve existing sources for unchanged definitions. Use DEFERRED or SUPERSEDED to retire an obligation. Only independent review can establish a result.

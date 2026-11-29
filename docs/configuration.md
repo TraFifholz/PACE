@@ -49,10 +49,12 @@ On new `standard` turns the initial target extraction also supplies the short br
 and, for research, the budget assessment. Recovery can finish a missing part
 from the committed target. Director normally sees the affected obligations and
 latest handoffs; target stagnation or final assembly opens the wider dependency
-view. Reporter still records every mathematical handoff and consults additional
-premises on demand. A Mechanism Critic can return a specific local gap directly
-to its author. A recurring gap on the same candidate and mechanism returns to
-Conjecture Explorer. Each requested application still receives its own verdict.
+view. Every mathematical handoff has a progress receipt. Standard research
+records a single Research manuscript directly. A commissioned use with known premises and one matching original goes directly to independent review. Reporter resolves unclear matches between uses, originals and premises. Whole candidates go directly to Auditor and Kernel. A Mechanism Critic can return a specific local gap directly
+to its author. When the next task is clear or the same local repair recurs, the Critic hands
+the result back to Director. Conjecture Explorer handles an unresolved route
+choice. The Explorer can send a self-contained mechanism directly to independent review. The same original serves as the handoff.
+Critic derivations remain available as research leads to the next author. Each requested application still receives its own verdict.
 
 Director and general research roles receive a compact Skill index and read the relevant entry and supporting material for their task. RCI loads methods for its specific phase; statement-only probes do not receive the general index or investigation history. Manuscript roles load the writing guides, while Auditor/Kernel retain independent verification prompts. Skills guide the mathematical work and do not grant a PASS.
 
@@ -240,12 +242,20 @@ saved compatible-API conversation in the same task, with the same inputs and
 permissions, without replaying completed file-tool calls. Changed inputs or
 outputs invalidate that reuse; successful stages retain their own checkpoints.
 
-The per-handoff Reporter is an ordinary model call and counts toward call/time
-limits. It uses the main model configuration with external retrieval disabled.
+Each model call to Reporter counts toward call/time limits. Direct recording
+of an unambiguous standard research handoff uses no model call. It uses the main model configuration with external retrieval disabled.
 A valid author handoff is saved before Reporter starts. Receipt correction is
 bounded and cannot rewrite mathematical files; resuming an interrupted Reporter
 does not spend another proof state or repeat the author. Long reports and papers
 remain explicit writing tasks.
+A direct handoff saves a Host-produced receipt and uses the same recovery
+and progress projections. A positive `STRENGTHEN` handoff queues independent
+review of the addendum and its bridge to the bound original.
+On new standard research turns, the Host supplies the assigned branch,
+obligations and any unambiguous original. The Reporter gives the outcome,
+summary, and any proposed applications. A manuscript nomination names the
+decision that requires independent review now. The Host expands the receipt
+into the usual versioned `research_delta.json` for memory and recovery.
 Reporter reference fields select exact paths from the frozen handoff manifest.
 All invalid references are returned together. Reference correction reads only
 the saved receipt and manifest, preserves the reported mathematics and outcome,
@@ -261,8 +271,16 @@ requests and verdicts remain bound to their original evidence.
 The Prover's own application of its whole candidate to the root target waits
 for the independent Auditor and Kernel. After they accept the exact bound
 candidate, the application points to their joint verification without another
-model call. This does not close an open obligation or authorize a separate
-premise. A failed candidate or a distinct application retains its own review.
+model call. A scoped application can advance the root while it stays open.
+The root closes only when that candidate passes both independent checks and
+the Auditor explicitly confirms full coverage of the original mathematical target
+(`target_complete: true`). This also applies when the Reporter proposes no
+root application. A failed candidate or a distinct application retains its own review.
+
+In standard research a whole-candidate PASS saves that version and its review.
+When research budget remains, Director reads the manuscript's remaining problems, the review locator and any Reporter leads and chooses between continuing the original task and ending
+the turn. A newly exposed gap may justify a targeted follow-up Survey when an
+adjacent method could change the proof. Later closure uses the saved verification.
 
 Each model call executes its own saved prompt, including correction calls that
 inherit task metadata. A sidecar correction reads its declared inputs and writes

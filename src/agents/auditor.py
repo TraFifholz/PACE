@@ -7,8 +7,8 @@ from typing import Any
 
 from pace.agents.prompt_composer import render_role_task
 from pace.agents.roles import SemanticRoleSpec, run_semantic_role
-from pace.artifacts.workspace import work_ref
-from pace.runtime.prompts import standard_workflow
+from pace.artifacts.workspace import is_rci_critic_material, work_ref
+from pace.runtime.prompts import standard_workflow, standard_research
 from pace.runtime.json_values import as_dict as _as_dict
 from pace.runtime.semantic import (
     SemanticInterfaceFailure,
@@ -34,7 +34,33 @@ def run_proof_contract_auditor(
 ) -> dict[str, Any]:
     """Execute the model-facing Auditor role behind the agents boundary."""
 
+    lean = standard_research(workdir)
+    if lean:
+        artifact_refs = {
+            "problem_file": work_ref(workdir, "input/problem.md"),
+            "target_contract_file": work_ref(workdir, "input/target_contract.json"),
+            **artifact_refs,
+        }
     input_refs = tuple(ref for ref in artifact_refs.values() if str(ref or ""))
+    metadata = {}
+    if lean:
+        required = tuple(dict.fromkeys(
+            artifact_refs[name] for name in ("problem_file", "target_contract_file", "proof_file")
+            if artifact_refs.get(name)
+        ))
+        metadata["archive_refs"] = [
+            ref for ref in dict.fromkeys(input_refs) if ref not in required and not is_rci_critic_material(ref)
+        ]
+        input_refs = required
+
+    def recorded_verdict(payload):
+        if not lean:
+            return payload
+        values = dict(payload)
+        coverage = values.pop("coverage")
+        return {**values, "contract_status": "PASS" if coverage in {"COMPLETE", "PERMITTED_PARTIAL"} else "FAIL",
+                "target_complete": coverage == "COMPLETE"}
+
     result = run_semantic_role(
         llm,
         build_proof_contract_auditor_prompt(
@@ -44,8 +70,14 @@ def run_proof_contract_auditor(
         call_name=call_name,
         input_refs=input_refs,
         semantic_call_fn=semantic_call,
-        role=replace(_PROOF_CONTRACT_AUDITOR_ROLE, on_accept=on_accept),
+        role=replace(
+            _PROOF_CONTRACT_AUDITOR_ROLE,
+            on_accept=(lambda payload: on_accept(recorded_verdict(payload))) if on_accept else None,
+            schema=research_audit_schema
+            if lean else proof_contract_auditor_output_schema,
+        ),
         host_metadata={
+            **metadata,
             "agent_id": "proof_contract_auditor",
             "task_id": f"round-{int(round_index or 0):04d}-auditor",
             "parent_task_id": f"round-{int(round_index or 0):04d}",
@@ -75,7 +107,7 @@ def run_proof_contract_auditor(
                 stage="PROOF_CONTRACT_AUDITOR",
             ),
         }
-    return result.payload
+    return recorded_verdict(result.payload)
 
 
 def attach_proof_contract_audit_metadata(
@@ -138,6 +170,7 @@ def attach_proof_contract_audit_metadata(
 def build_proof_contract_auditor_prompt(
     *, artifact_refs: dict[str, str], workdir: Path
 ) -> str:
+    lean = standard_research(workdir)
     files = [
         (
             "read completely: literal problem",
@@ -158,7 +191,7 @@ def build_proof_contract_auditor_prompt(
         ),
         (
             "current source authority bundle",
-            artifact_refs.get("source_file", "memory/plan_source_bundle.json"),
+            artifact_refs.get("source_file", "" if lean else "memory/plan_source_bundle.json"),
         ),
         ("on-demand Plan context", artifact_refs.get("plan_file", "")),
         (
@@ -174,28 +207,49 @@ def build_proof_contract_auditor_prompt(
     unique_files = {}
     for purpose, path in files:
         if path:
+            if lean and is_rci_critic_material(path):
+                continue
+            if lean and path not in {artifact_refs.get(key) for key in ("problem_file", "target_contract_file", "proof_file")}:
+                purpose = "on demand: " + purpose.removeprefix("on-demand ")
             unique_files.setdefault(path, purpose)
     file_lines = "\n".join(
         f"- {purpose}: `{path}`" for path, purpose in unique_files.items()
     )
     return render_role_task(
-        "auditor/role.md",
+        "auditor/research.md" if standard_research(workdir) else "auditor/role.md",
         workdir=workdir,
         artifact_refs=file_lines,
     )
 
 
 def proof_contract_auditor_output_schema() -> dict[str, Any]:
-    # The Auditor owns mathematical evidence.  The Host only needs the verdict
-    # to route the loop; every other field is an open JSON payload.
+    # Candidate acceptance and coverage of the literal target drive separate decisions.
     return {
         "type": "object",
         "properties": {
             "contract_status": {"type": "string", "enum": ["PASS", "FAIL"]},
+            "target_complete": {"type": "boolean"},
         },
-        "required": ["contract_status"],
+        "required": ["contract_status", "target_complete"],
         "additionalProperties": True,
     }
+
+
+def research_audit_schema():
+    from pace.runtime.schema import closed_object
+
+    text = {"type": "string"}
+    return closed_object({
+        "coverage": {**text, "enum": ["COMPLETE", "PERMITTED_PARTIAL", "INSUFFICIENT"]},
+        "answer_mode": {**text, "enum": ["POSITIVE_PROOF", "TARGET_REFUTATION", "ILL_POSEDNESS",
+                                        "CONDITIONAL_ANSWER", "UNSUPPORTED_ABANDONMENT", "UNCLEAR"]},
+        "summary": text,
+        "kernel_hints": {"type": "array", "items": text},
+        "return_for_scope_repair": {"type": "boolean"},
+        "blocking_violations": {"type": "array", "items": closed_object({
+            "requirement": text, "candidate_evidence": text,
+        })},
+    }, required=("coverage", "answer_mode"))
 
 
 _PROOF_CONTRACT_AUDITOR_ROLE = SemanticRoleSpec(
@@ -215,5 +269,6 @@ def build_instructions(
         workdir=workdir,
         role="PROOF_CONTRACT_AUDITOR",
         resources=resources,
-        refs=("auditor/role.md", "shared/output/structured.md"),
+        refs=("auditor/research.md" if standard_research(workdir) else "auditor/role.md",
+              "shared/output/structured.md"),
     )

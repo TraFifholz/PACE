@@ -283,6 +283,13 @@ def run_batch(engine, state, *, control_context):
         last_batch_result_ref=result_ref,
         last_batch_result_sha256=binding(engine.workdir, result_ref)["sha256"],
     )
+    if winner:
+        # Preserve every checked manuscript, with the selected answer last.
+        candidates = tuple(item.candidate_ref for item in results
+                           if item.terminal_result == "PASS" and item is not winner)
+        merged = engine.after_candidate_pass(
+            merged, candidates=(*candidates, winner.candidate_ref), reserved_through=state.round_index
+        )
     committed = engine._persist_state(merged)
     publish_progress(
         engine.workdir,

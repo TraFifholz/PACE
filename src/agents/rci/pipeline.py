@@ -1,7 +1,10 @@
 """Execute a bounded conjecture and mechanism investigation."""
 
+import json
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
+from pace.artifacts.results import cited_manuscripts
 from pace.artifacts.workspace import _write_json_atomic, is_rci_critic_material
 from pace.runtime.prompts import standard_workflow, render_prompt_template
 
@@ -45,6 +48,8 @@ class RciPipeline:
         base = ""
         repaired = set()
         compact = standard_workflow(root)
+        followup = None
+        handoff_note = ""
         next_phase = (
             "MECHANISM_EXPLORER"
             if research_operation == "CONTINUE_PROBLEM"
@@ -52,13 +57,35 @@ class RciPipeline:
         )
 
         def call(phase, inputs, *, actions=(), routing=None):
-            nonlocal ordinal
+            nonlocal ordinal, followup
             ordinal += 1
             phase_name = phase.lower()
             directory = attempt / f"{ordinal:03d}_{phase_name}"
+            if phase == "MECHANISM_CRITIC":
+                cited = cited_manuscripts(root, routing["mechanism_ref"], manuscripts)
+                assembly = directory / "prompt_assembly.json"
+                if cited and assembly.is_file():
+                    frozen = json.loads(assembly.read_text())["phase_inputs"]["input_refs"]["EVIDENCE"]
+                    cited = [ref for ref in cited if ref in frozen]
+                inputs["EVIDENCE"] = list(dict.fromkeys((*inputs["EVIDENCE"], *cited)))
             task = render_prompt_template(f"rci/{phase_name}/task.md", workdir=root)
-            if phase in AUTHORS:
+            reviewed_step = followup if phase in AUTHORS else None
+            if phase in AUTHORS and not reviewed_step:
                 task += f"\n\nAssigned research objective: {task_brief}"
+            if reviewed_step:
+                # The review identifies precisely one decision or repair. Keep the
+                # assigned sources and the reviewed version accessible to its author.
+                inputs["EVIDENCE"] = [reviewed_step["review_ref"]]
+                if phase == "MECHANISM_EXPLORER":
+                    inputs["MECHANISM"] = [reviewed_step["reviewed_mechanism_ref"]]
+                task += "\n\n" + render_prompt_template(
+                    "rci/shared/review_work_order.md",
+                    workdir=root,
+                    review=reviewed_step["review_ref"],
+                    mechanism=reviewed_step["reviewed_mechanism_ref"],
+                    assignment=reviewed_step.get("next_step") or "Address the decision in the review.",
+                )
+                followup = None
             result = runner.run(
                 phase=phase,
                 workdir=root,
@@ -75,7 +102,9 @@ class RciPipeline:
             originals = payload.get("manuscript_refs", ())
             for ref in originals:
                 manuscripts[ref] = payload.get("dependency_refs", [])
-            if phase in AUTHORS:
+            if reviewed_step:
+                critic_derivations[payload["change_ref"]] = [reviewed_step["review_ref"]]
+            if phase in AUTHORS and not compact:
                 reviews = list(
                     dict.fromkeys(
                         ref
@@ -94,6 +123,28 @@ class RciPipeline:
                             critic_derivations[ref] = reviews
             return payload
 
+        def submit_originals(payload):
+            nonlocal manuscripts
+            originals = payload.get("manuscript_refs", ())
+            if not compact or not originals or not (
+                payload["action"] in {"HANDOFF", "SUBMIT_MECHANISM"}
+            ):
+                return False
+            # Retain cited earlier drafts without nominating unrelated exploration.
+            graph = {}
+            pending = list(originals)
+            while pending:
+                ref = pending.pop(0)
+                if ref not in graph:
+                    graph[ref] = cited_manuscripts(root, ref, manuscripts, declared=manuscripts[ref])
+                    pending.extend(graph[ref])
+            try:
+                ordered = tuple(TopologicalSorter(graph).static_order())
+            except CycleError:
+                return False  # The mutually dependent argument needs interpretation.
+            manuscripts = {ref: manuscripts[ref] for ref in ordered}
+            return True
+
         anchor = {"TARGET_ANCHOR": target_anchor_ref, "WORK_ITEM": work_item_ref}
 
         def research_inputs():
@@ -104,7 +155,10 @@ class RciPipeline:
                 "EVIDENCE": evidence,
             }
 
+        critic_actions = ("LOCAL_REPAIR", "ROUTE_DECISION", "HANDOFF") if compact else ()
+
         def review_mechanism(ref, *, previous=""):
+            nonlocal followup, handoff_note
             identity = (candidate, mechanisms[ref])
             previous_gaps = sorted(gap for key, gap in repaired if key == identity)
             review = call(
@@ -115,7 +169,7 @@ class RciPipeline:
                     "PREVIOUS_MECHANISM": previous,
                     "RELATED_MECHANISM": [item for item in mechanisms if item != ref],
                 },
-                actions=("LOCAL_REPAIR", "ROUTE_DECISION") if compact else (),
+                actions=critic_actions,
                 routing={
                     "candidate_ref": candidate,
                     "mechanism_ref": ref,
@@ -123,12 +177,26 @@ class RciPipeline:
                 },
             )
             evidence.append(review["review_ref"])
-            if review.get("action") == "LOCAL_REPAIR":
+            action = review.get("action", "ROUTE_DECISION")
+            if compact:
+                # The review is a research lead for exactly this mechanism version.
+                critic_derivations.setdefault(ref, []).append(review["review_ref"])
+                author_change = str(Path(ref).with_name("change.md"))
+                if author_change in published:
+                    critic_derivations[author_change] = list(critic_derivations[ref])
+                followup = review
+            if action == "LOCAL_REPAIR":
                 key = (identity, review["gap_id"].strip().casefold())
                 if key not in repaired:
                     repaired.add(key)
-                    return ref
-            return ""
+                elif compact:
+                    handoff_note = f"Unresolved local step: {review['gap_id']}."
+                    return "HANDOFF"
+                else:
+                    return "ROUTE_DECISION"
+            if action == "HANDOFF":
+                handoff_note = review["next_step"].strip()
+            return action
 
         status = "HANDOFF"
         reason = "research_handoff"
@@ -150,11 +218,14 @@ class RciPipeline:
                         },
                     )
                     evidence.append(proposal["change_ref"])
+                    if submit_originals(proposal):
+                        reason = "independent_review"
+                        break
                     if proposal["action"] in {"HANDOFF", "CLAIM_RESOLVED"}:
                         if proposal["action"] == "CLAIM_RESOLVED":
                             reason = "candidate_resolution"
                         break
-                    if proposal["action"] == "PROPOSE_MECHANISM":
+                    if proposal["action"] in {"PROPOSE_MECHANISM", "SUBMIT_MECHANISM"}:
                         ref = proposal["mechanism_ref"]
                         identity = proposal["mechanism_id"]
                         mechanisms = {
@@ -163,11 +234,13 @@ class RciPipeline:
                             if value != identity
                         }
                         mechanisms[ref] = identity
-                        repair = review_mechanism(
+                        review_action = review_mechanism(
                             ref, previous=proposal.get("base_mechanism_ref", "")
                         )
-                        if repair:
-                            base = repair
+                        if review_action == "HANDOFF":
+                            break
+                        if review_action == "LOCAL_REPAIR":
+                            base = ref
                             continue
                     next_phase = "CONJECTURE_EXPLORER"
                     base = ""
@@ -192,6 +265,9 @@ class RciPipeline:
                 )
                 evidence.append(decision["change_ref"])
                 action = decision["action"]
+                if submit_originals(decision):
+                    reason = "independent_review"
+                    break
                 if action == "HANDOFF":
                     break
                 if action == "PROPOSE_CONJECTURE":
@@ -227,7 +303,11 @@ class RciPipeline:
                     base = decision.get("mechanism_ref", "")
                     next_phase = "MECHANISM_EXPLORER"
                 elif action == "REVIEW_MECHANISM":
-                    base = review_mechanism(decision["mechanism_ref"])
+                    ref = decision["mechanism_ref"]
+                    review_action = review_mechanism(ref)
+                    if review_action == "HANDOFF":
+                        break
+                    base = ref if review_action == "LOCAL_REPAIR" else ""
                     if base:
                         next_phase = "MECHANISM_EXPLORER"
                 else:
@@ -263,5 +343,6 @@ class RciPipeline:
                 "manuscript_dependencies": manuscripts,
                 "critic_derivations": critic_derivations,
                 "failure": failure,
+                **({"handoff_note": handoff_note} if handoff_note else {}),
             },
         )

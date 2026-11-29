@@ -14,6 +14,7 @@ from pace.artifacts.results import (
     FINDINGS_CATALOG_REF,
     FINDINGS_INDEX_REF,
     FINDINGS_STATE_REF,
+    cited_manuscripts,
     committed_finding_refs,
     finding_entries,
     relocate_links,
@@ -38,20 +39,19 @@ def pending_finding_checks(workdir: Path) -> bool:
         if state_path.is_file()
         else {}
     )
-    accepted = (
-        state.get("candidate_ref") if state.get("terminal_result") == "PASS" else ""
-    )
-    if accepted:
+    if state.get("terminal_result") == "PASS" and (
+        state.get("candidate_ref") or state.get("accepted_candidate_refs")
+    ):
         return False
     from pace.contracts.research.memory import enabled
 
     if enabled(workdir):
         index_path = Path(workdir) / "memory/research_index.json"
         if index_path.is_file():
-            from pace.orchestrator.memory import whole_proof_application_routes
+            from pace.orchestrator.memory import whole_proof_reviews
 
             index = json.loads(index_path.read_text())
-            whole_routes = whole_proof_application_routes(workdir, index, state=state)
+            whole_routes, _ = whole_proof_reviews(workdir, index, state=state)
             for key, app in index["applications"].items():
                 obligation = index["obligations"][app["obligation_id"]]
                 if (
@@ -215,6 +215,54 @@ def _checked_premises(root, refs, draft_ref):
     return checked
 
 
+def _sibling_evidence(root, argument, target_id):
+    """Resolve same-handoff citations and the checked base of a local strengthening."""
+    from pace.contracts.research.memory import check_finding_record, read_json, strengthening_base
+
+    owner = argument.get("source_result_ref")
+    if not owner or not (root / owner).is_file():
+        return [], {}
+    result = read_json(root, owner)
+    if result.get("status") != "SUCCEEDED":
+        return [], {}
+    folder = Path(owner).parent
+    nominated = committed_finding_refs(root, owner)
+    originals = [
+        *nominated, *result.get("manuscript_refs", ()),
+        *(r for r in result.get("published_refs", ()) if Path(r).parent == folder / "findings"),
+    ]
+    if result.get("agent_id") in {"research", "prover"} and result.get("deliverable_ref"):
+        originals.append(result["deliverable_ref"])
+    cited = cited_manuscripts(
+        root, argument["ref"], (r for r in originals if Path(r).is_relative_to(folder)),
+        declared=result.get("manuscript_dependencies", {}).get(argument["ref"], ()),
+    )
+    refs, checked = [], {}
+    context = folder / "assignment/context.json"
+    if (result.get("agent_id") == "research" and result["deliverable_ref"] == argument["ref"]
+            and (root / context).is_file()):
+        base = read_json(root, str(context)).get("strengthening_base")
+        if base:
+            source, receipt = base["source"]["ref"], base["receipt"]["ref"]
+            if strengthening_base(root, source) != base:
+                raise ValueError("the independent base changed after the strengthening was assigned")
+            refs.extend((source, receipt))
+            checked[source] = (receipt, base["summary"])
+    for ref in cited:
+        refs.append(ref)
+        receipt = str(Path(ref).with_suffix(".verification.json"))
+        if ref not in nominated or not (root / receipt).is_file():
+            continue
+        record = read_json(root, receipt)
+        verdict = record["verdict"]
+        if verdict["stage_status"] == "PASS":
+            check_finding_record(root, ref, target_id, record)
+            refs.append(receipt)
+            if verdict.get("reuse_authorized") is True and verdict.get("summary"):
+                checked[ref] = (receipt, verdict["summary"])
+    return refs, checked
+
+
 def _publication_archive(root: Path) -> list[str]:
     return list(
         dict.fromkeys(
@@ -311,11 +359,18 @@ def check_stage_findings(
                 )
                 if not is_rci_critic_material(ref)
             )
-    if not check_applications(
-        llm=llm, root=root, retry_errors=retry_errors, findings=findings
-    ):
-        return False
-    for draft_ref, finding in findings.items():
+    groups = _application_groups(root)
+    # Keep nomination order across standalone and combined reviews. An earlier
+    # sibling's receipt becomes available before creating the next request.
+    for draft_ref in dict.fromkeys((*findings, *groups)):
+        finding = findings.get(draft_ref)
+        for apps in groups.get(draft_ref, ()):
+            if not _check_application_group(
+                llm=llm, root=root, apps=apps, retry_errors=retry_errors, finding=finding
+            ):
+                return False
+        if finding is None:
+            continue
         try:
             target = json.loads(
                 (root / work_ref(root, "input/target_contract.json")).read_text()
@@ -370,11 +425,12 @@ def _check_finding(
             _write_json_atomic(history / f"{uuid.uuid4().hex}.json", record)
             record = None
     if record is None:
+        siblings, checked_siblings = _sibling_evidence(root, version, target_id)
         refs = []
         retry_inputs = joint_request.get(
             "publication_inputs", joint_request.get("manuscript_inputs", context_refs)
         )
-        for ref in (draft_ref, *retry_inputs):
+        for ref in (draft_ref, *retry_inputs, *siblings):
             path = (root / ref).resolve()
             if path.is_relative_to(root) and path.is_file() and not is_call_path(path):
                 relative = path.relative_to(root).as_posix()
@@ -399,7 +455,7 @@ def _check_finding(
                     request_path,
                     {
                         "argument": version,
-                        "checked_premises": checked,
+                        "checked_premises": {**checked, **checked_siblings},
                         "inputs": refs,
                         "bindings": [binding(root, ref) for ref in refs],
                         "archive_refs": joint_request["archive_refs"]
@@ -416,6 +472,18 @@ def _check_finding(
                 )
             for row in request["bindings"]:
                 check_binding(root, row)
+            # Old interrupted requests may predate a cited sibling's PASS.
+            # Preserve every frozen input and extend only the missing evidence.
+            missing = [ref for ref in siblings if ref not in request["inputs"]]
+            if missing:
+                from pace.contracts.research.memory import digest
+
+                history = verification_path.parent / (verification_path.stem + ".attempts")
+                _write_json_atomic(history / f"request-{digest(request)}.json", request)
+                request["inputs"].extend(missing)
+                request["bindings"].extend(binding(root, ref) for ref in missing)
+                request.setdefault("checked_premises", {}).update(checked_siblings)
+                _write_json_atomic(request_path, request)
             refs = request["inputs"]
             call_options = {
                 "compact": True,
@@ -544,8 +612,8 @@ def _check_group_record(root, record, request_ref, argument):
         raise ValueError("saved review belongs to a different request or manuscript")
 
 
-def check_applications(*, llm, root, retry_errors=False, findings=None):
-    """Review each manuscript once, retaining a decision for every requested scope."""
+def _application_groups(root):
+    """Recover committed decisions and group pending scopes by manuscript and target."""
     from pace.contracts.research.memory import (
         application_review_bindings,
         check_binding,
@@ -555,14 +623,14 @@ def check_applications(*, llm, root, retry_errors=False, findings=None):
     )
     from pace.orchestrator.memory import (
         RESEARCH_INDEX_REF,
-        whole_proof_application_routes,
+        whole_proof_reviews,
     )
 
     root = Path(root)
     if not enabled(root):
-        return True
+        return {}
     index = read_json(root, RESEARCH_INDEX_REF)
-    whole_routes = whole_proof_application_routes(root, index)
+    whole_routes, _ = whole_proof_reviews(root, index)
     groups = {}
     restored = set()
     for key, app in sorted(index["applications"].items()):
@@ -602,15 +670,21 @@ def check_applications(*, llm, root, retry_errors=False, findings=None):
         group = digest([app["target"], app["argument"]])
         groups.setdefault(group, []).append(app)
 
+    by_manuscript = {}
+    for apps in groups.values():
+        by_manuscript.setdefault(apps[0]["argument_ref"], []).append(apps)
+    return by_manuscript
+
+
+def check_applications(*, llm, root, retry_errors=False, findings=None):
+    """Review applications without scheduling additional standalone publications."""
     return all(
         _check_application_group(
-            llm=llm,
-            root=root,
-            apps=apps,
-            retry_errors=retry_errors,
-            finding=(findings or {}).get(apps[0]["argument_ref"]),
+            llm=llm, root=root, apps=apps, retry_errors=retry_errors,
+            finding=(findings or {}).get(ref),
         )
-        for apps in groups.values()
+        for ref, groups in _application_groups(root).items()
+        for apps in groups
     )
 
 
@@ -676,6 +750,8 @@ def _check_application_group(
                 return False
     if not pending:
         return True
+    target_id = read_json(root, owner["target"]["ref"])["contract_id"]
+    siblings, checked_siblings = _sibling_evidence(root, owner["argument"], target_id)
     if request is None:
         draft = root / owner["argument_ref"]
         finding_receipt = draft.with_suffix(".verification.json")
@@ -712,7 +788,7 @@ def _check_application_group(
         if compact:
             request["compact_review"] = True
             request["archive_refs"] = _publication_archive(root) if publication else []
-        refs = finding["refs"] if publication else []
+        refs = [*(finding["refs"] if publication else ()), *siblings]
         if compact and publication:
             request["publication_inputs"] = list(
                 dict.fromkeys(r for r in refs if (root / r).is_file())
@@ -757,7 +833,7 @@ def _check_application_group(
                     check_finding_record(
                         root,
                         owner["argument_ref"],
-                        read_json(root, owner["target"]["ref"])["contract_id"],
+                        target_id,
                         previous,
                     )
                     verdict = previous["verdict"]
@@ -776,6 +852,7 @@ def _check_application_group(
             request["checked_premises"] = _checked_premises(
                 root, request["manuscript_inputs"], owner["argument_ref"]
             )
+            request["checked_premises"].update(checked_siblings)
         request["manuscript_bindings"] = [
             binding(root, r)
             for r in request["manuscript_inputs"]
@@ -792,6 +869,14 @@ def _check_application_group(
         }.values()
     )
     bindings.extend(request.get("manuscript_bindings", []))
+    # Keep the signed scope request intact on resume. Its receipt binds any
+    # newly available shared evidence separately from scope-specific premises.
+    missing = [ref for ref in siblings if ref not in request["manuscript_inputs"]]
+    if missing:
+        bindings.extend(binding(root, ref, kind="SHARED_MANUSCRIPT_PREMISE") for ref in missing)
+        request = {**request, "manuscript_inputs": [*request["manuscript_inputs"], *missing]}
+        if request.get("compact_review"):
+            request["checked_premises"] = {**request.get("checked_premises", {}), **checked_siblings}
     if request.get("prior_review"):
         bindings.append(request["prior_review"])
     for row in bindings:
@@ -814,9 +899,7 @@ def _check_application_group(
             check_binding(root, row)
         saved = {
             "draft_ref": owner["argument_ref"],
-            "target_contract_id": read_json(root, owner["target"]["ref"])[
-                "contract_id"
-            ],
+            "target_contract_id": target_id,
             "source_binding": owner["argument"],
             "dependency_bindings": bindings,
             "request_ref": request_ref,
@@ -847,7 +930,7 @@ def _check_application_group(
             )
         ),
         round_index=assignment["round_index"],
-        target_contract_id=read_json(root, owner["target"]["ref"])["contract_id"],
+        target_contract_id=target_id,
         application_request=request,
         on_accept=save_review,
     )

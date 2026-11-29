@@ -69,9 +69,9 @@ where neither the specified certificate nor any nonconstant finite cycle exists.
 
 When `--mode` is omitted, the first target-location call selects `proof` only for tasks suited to direct proving; tasks requiring mechanism exploration, or uncertainty about suitability, select `research`. You can set either mode explicitly. Research follows the loop below; proof runs one initial Survey and up to five successive proof-and-review loops, stopping once verified.
 
-1. **Plan and gather sources.** The Director selects objectives and the Planner develops the mathematical route. The first Survey covers the literature needs already apparent from the problem. A follow-up addresses missing primary text that could change the next proof step. Survey can optionally use [ReasAtlas](https://atlas.reaslab.io) through a separately supplied client and Skill. See [retrieval configuration](docs/configuration.md#reasatlas-source-retrieval).
+1. **Plan and gather sources.** The Director selects objectives and the Planner develops the mathematical route. The first Survey covers the literature needs already apparent from the problem. A follow-up addresses missing primary text. In standard research it can also investigate a related method when a new gap could change the proof route. Survey can optionally use [ReasAtlas](https://atlas.reaslab.io) through a separately supplied client and Skill. See [retrieval configuration](docs/configuration.md#reasatlas-source-retrieval).
 2. **Refine conjectures and their supporting arguments.** Refined Conjecture Investigation (RCI) develops candidate statements and the intermediate claims intended to establish them. It checks the justification for those claims, tests for circular reasoning, and checks whether they cover the full candidate. Proof attempts and counterexample searches distinguish an unsupported argument from a false statement, guiding repair, revision, or decomposition within the original request.
-3. **Construct and review proofs.** The Prover assembles the relevant arguments. Auditor and Kernel independently review the candidate proof against the original target using model-based natural-language verification.
+3. **Construct and review proofs.** The Prover assembles the relevant arguments. Auditor and Kernel independently review the candidate proof against the original target using model-based natural-language verification. In standard research, an accepted manuscript is saved. With budget remaining, the Director uses the candidate’s open questions and any Reporter leads to decide whether to continue the original question or finish the turn.
 4. **Retain evidence for the next task.** After a research round or parallel batch, the Director workflow updates memory and sends new findings and proposed uses for independent review before selecting the next task. Versioned memory records results separately from their uses, preserving assumptions, scope, sources, dependencies, and review findings. Changes to a candidate or condition trigger renewed review of affected evidence; established results retain their original conditions. Reuse requires checking those conditions and the argument connecting the old conclusion to its new use. Missing steps and failed routes guide the next objective, with checked premises, exploratory material, and unresolved obligations kept distinct in task-specific context.
 5. **Report and continue.** Checked findings update progress as the research proceeds. Explicit writing tasks produce a research-report outline and report, or an independent paper outline and LaTeX/PDF paper from saved evidence. The Web application owns user updates, reader briefs and downloads. [Resume](docs/user-guide.md#resume-an-interrupted-turn) continues unfinished stages while reusing completed work; [continue](docs/user-guide.md#continue-with-a-new-question) starts a new turn with prior findings.
 
@@ -79,8 +79,11 @@ A finding identifier names a mathematical result that can be improved over time.
 
 Applications of the same immutable manuscript to the current target share one
 review, with a separate decision for each obligation and one publication decision.
-Reporter nominates original research manuscripts through `finding_refs` in its
-existing receipt. This nomination requests review and grants no approval.
+In standard research, intermediate manuscripts remain available for the next task.
+Reporter requests an independent check when the next route decision depends on
+the result, another proof needs an authorized premise, or the user asks for review.
+For a local strengthening of one checked result, the verifier reviews the change
+and its bridge to the exact base under the stated hypotheses.
 The Prover candidate remains the single original; Reporter applications reference
 that candidate rather than a duplicate finding draft. Once whole-target review
 passes, delivery follows the Kernel's publication decision. Optional route nodes
@@ -199,7 +202,7 @@ remain subject to the research-round, call and time budgets.
 
 The user guide covers [report and paper writing](docs/user-guide.md#write-a-report-or-paper), [batch execution](docs/user-guide.md#run-a-batch), and [recorded result summaries](docs/user-guide.md#summarize-recorded-results). See [Configuration](docs/configuration.md) for models, retrieval, budgets, custom providers, and paper styles.
 
-New research turns freeze task inputs and route versions. After each completed Research, Prover or RCI handoff, a short Reporter call extracts `progress.md` and `research_delta.json` from the originals. Authors focus on mathematics; Planner continues to write `route_relations.json`. Reporter receipts are saved separately, so recovery reuses completed authors and summaries. Planner updates are committed by the parent after task completion; ordinary node completion does not require replanning. Attempts retain their parent obligation and scoped obstacles. Independent application checks connect an existing result to a particular obligation, even when no new finding is published. See [research memory](docs/user-guide.md#research-memory-and-task-context).
+New research turns freeze task inputs and route versions. Every completed Research, Prover or RCI handoff yields `progress.md` and `research_delta.json`. In standard research, the Host records a single Research manuscript directly. When the assignment identifies a use and its premises and these point to one original, the Host sends that use for independent review. Reporter resolves unclear matches. Complete candidates go straight to Auditor and Kernel. Recovery reuses the saved handoff and summary. Planner writes `route_relations.json`. Planner updates are committed by the parent after task completion; ordinary node completion does not require replanning. Attempts retain their parent obligation and scoped obstacles. Independent application checks connect an existing result to a particular obligation, even when no new finding is published. See [research memory](docs/user-guide.md#research-memory-and-task-context).
 
 ## Read the research output
 
@@ -213,7 +216,7 @@ The core's reader layout keeps each public `work/turnNNN/roundN/` directory limi
 | `results/findings/` | Independently checked manuscripts with their verification references. |
 | `memory/research_index.json` | Rebuildable obligation, application, attempt and cost records. |
 | `work/turnNNN/roundN/assignment/context.json` | Frozen required inputs and on-demand archives. |
-| `work/turnNNN/roundN/progress.md`, `research_delta.json` | Short Reporter summary and structured changes extracted from that handoff. |
+| `work/turnNNN/roundN/progress.md`, `research_delta.json` | Short progress summary and structured changes from that handoff. |
 | `results/outline.md`, `results/research_report.md` | Explicit research-outline and report task outputs. |
 | `results/paper_outline.md`, `results/paper/main.tex`, `main.pdf` | Independent paper-writing outputs; PDF exists only after a successful build. |
 
@@ -229,7 +232,7 @@ The production entry is `pace.cli → pace.pipeline.ProofPipeline.run`. The impl
 - Role text lives in `src/resources/prompts/<role>/`, with common guidance under `shared/`. Standard and weak files live beside each other; a run snapshot selects one version. Resume keeps that snapshot and a new turn selects resources again.
 - `src/runtime/` provides model, tool, process, native-session, resource and build capabilities. `src/artifacts/` persists originals, state, commit receipts, calls and events.
 
-RCI uses a Conjecture Explorer, Mechanism Explorer, Candidate Critic, Mechanism Critic and two optional statement-only probes. The Conjecture Explorer uses the mechanism diagnosis to choose whether to repair, revise or test. The role instructions are under `src/resources/prompts/rci/<role>/`. Each role gets a turn-owned `AGENTS.md`. New phases and rounds start fresh sessions. Interrupted execution and receipt correction resume the same phase and preserve its manuscripts. `CONTINUE_PROBLEM` sends the exact question and selected original evidence directly to Mechanism Explorer.
+RCI uses a Conjecture Explorer, Mechanism Explorer, Candidate Critic, Mechanism Critic and two optional statement-only probes. With `standard`, the Mechanism Critic records the decisive reason and returns a clear next step directly to the Director. New calculations and counterexamples needed downstream remain in the cited review section. The Critic sends a specific repair to its author or asks the Conjecture Explorer to decide an open mathematical question. A self-contained mechanism selected by its author goes directly to independent verification. Research can complete connected derivations and their application in one work order. The role instructions are under `src/resources/prompts/rci/<role>/`. Each role gets a turn-owned `AGENTS.md`. New phases and rounds start fresh sessions. Interrupted execution and receipt correction resume the same phase and preserve its manuscripts. `CONTINUE_PROBLEM` sends the exact question and selected original evidence directly to Mechanism Explorer.
 
 The outer orchestrator owns the run's `memory/` and `results/`. Turn-local drafts, frozen context and checkpoints stay under `work/turnNNN/`. Historical memory and findings retain their original targets and verification references; reuse still requires checking the current target's scope and conditions.
 

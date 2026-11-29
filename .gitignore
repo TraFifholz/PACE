@@ -12,13 +12,16 @@ htmlcov/
 build/
 dist/
 
-# Internal debugging material is not part of the public source edition.
-/tests/
+# Only these portable offline checks belong to the public source edition.
+/tests/*
+!/tests/test_installation.py
+!/tests/test_input_protection.py
 /AGENTS.md
 /src/resources/skills/reasatlas-query/
 
 # Local execution records and unpublished exports.
 outputs/
+/output/
 exports/
 logs/
 state/

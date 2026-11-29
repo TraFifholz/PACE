@@ -133,12 +133,7 @@ def run_research_turn(
                     "target differs from the saved research checkpoint"
                 )
             if finalize and state.phase == "DIRECTOR":
-                state = replace(
-                    state,
-                    phase="FINALIZE",
-                    terminal_result="FAILED",
-                    stop_reason="USER_REQUESTED_FINALIZATION",
-                )
+                state = state.end_search("USER_REQUESTED_FINALIZATION")
                 ws.write_json(ws.work_ref("state/director_state.json"), state.to_json())
                 append_event(
                     ws.root,

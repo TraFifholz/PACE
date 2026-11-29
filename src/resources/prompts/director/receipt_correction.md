@@ -7,7 +7,7 @@ or cite new evidence that changes the original test. The reported fields may
 change for that correction.
 If the diagnostics identify two Survey tickets for one dispatch, combine their
 source needs into the primary one. If a follow-up Survey repeats an earlier
-request or lacks a decisive source need, state the actual missing passage
-and what it would decide, or
+request or lacks a reason, identify the source need permitted by the Survey
+calling guide and what it would decide, or
 use the available sources for the next bounded mathematical task on the same
 obligation. Only the fields identified by the diagnostics may change.

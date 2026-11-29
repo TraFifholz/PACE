@@ -237,11 +237,10 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
             ws.work_ref("resources/skills/direct-proving-and-gap-closure/SKILL.md"),
         )
     refs = tuple(x for x in refs if ws.path(x).is_file())
-    from pace.agents import prover, survey
-
-    author = survey if agent == "survey" else prover
-    prompt = author.build_proof_prompt(
-        workdir=ws.root, brief=brief, input_refs=refs, output_ref=output
+    prompt = render_prompt_template(
+        "shared/proof_task.md", workdir=ws.root, brief=brief, output_ref=output,
+        prior_turns=render_prompt_template("shared/prior_turns.md", workdir=ws.root),
+        input_refs="\n".join(f"- `{ref}`" for ref in refs),
     )
     if agent == "prover":
         from pace.agents.prover import compose_dependency_task
@@ -299,10 +298,10 @@ def _run_task(pipeline, ws, state, agent, output, index, brief, target_id):
     publish_progress(
         ws.root, task_id=task_id, stage=agent, status="started", round_index=index
     )
-    from pace.agents import prover, survey
+    from pace.agents.director.dispatch import run_specialist
 
-    author = survey if agent == "survey" else prover
-    result = author.run(
+    result = run_specialist(
+        agent_id=agent,
         llm=pipeline._survey_llm() if agent == "survey" else pipeline._llm(),
         workdir=ws.root,
         prompt=prompt,

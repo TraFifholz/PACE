@@ -77,6 +77,8 @@ def _coerce_persisted_decision(
     )
     if "stop_reason" in value:
         fields.add("stop_reason")
+    if "review_uses" not in value:
+        fields.discard("review_uses")
     expected_fields = fields | {"schema_version", "round_index"}
     actual_fields = set(value)
     if actual_fields != expected_fields:
