@@ -12,7 +12,7 @@ from pace.artifacts.results import (
     FINDINGS_STATE_REF,
     relocate_links,
 )
-from pace.artifacts.workspace import _write_json_atomic, work_ref
+from pace.artifacts.workspace import _write_json_atomic, current_turn, work_ref
 from pace.contracts.research.director_protocol import MAX_SURVEY_CALLS
 from pace.contracts.research.memory import (
     application_is_approved,
@@ -106,6 +106,8 @@ def director_decision_inputs(
             for row in index["applications"].values()
         )
     )
+    standard = standard_research(root)
+    previous_whole_review = {}
     survey_reports = []
     current_surveys = []
     for ref in completed_refs:
@@ -134,6 +136,15 @@ def director_decision_inputs(
                 original for original in (result["deliverable_ref"], *result.get("manuscript_refs", ()))
                 if original in completed_refs
             )
+        if standard and result.get("agent_id") == "prover" and result.get("status") == "SUCCEEDED":
+            receipt = str(Path(ref).parent / "verification/verification.json")
+            if (root / receipt).is_file():
+                previous_whole_review = {"ref": receipt, "later_material": False}
+                archives.append(receipt)
+        elif previous_whole_review and result.get("status") == "SUCCEEDED" and result.get("agent_id") in {
+            "research", "rci", "survey",
+        }:
+            previous_whole_review["later_material"] = True
         if result.get("agent_id") != "survey" or result.get("status") != "SUCCEEDED":
             continue
         report = result["deliverable_ref"]
@@ -173,15 +184,35 @@ def director_decision_inputs(
         json.loads(p.read_text()).get("agent_id") == "survey"
         for p in (root / work_ref(root)).glob("*/agent_result.json")
     )
+    brief = research_brief(root, focused=focused, expand=expand, recent_refs=input_refs, index=index)
+    if standard and (root / FINDINGS_STATE_REF).is_file():
+        # An independently reviewed supplement can change the next task before a
+        # cumulative edition exists. Its receipt alone defines the scope of reuse.
+        history = read_json(root, FINDINGS_STATE_REF)["publications"]
+        turn = current_turn(root)
+        local = [row for row in history if row["action"] == "NONE"
+                 and row["turn_id"] == turn
+                 and row["verification_ref"].endswith(".verification.json")]
+        for row in local:
+            archives.extend((row["source_ref"], row["verification_ref"]))
+        if local:
+            recent = []
+            for row in local[-6:]:
+                verdict = read_json(root, row["verification_ref"])["verdict"]
+                recent.append({
+                    "original": row["source_ref"], "review": row["verification_ref"],
+                    "standalone_reuse": verdict.get("reuse_authorized") is True,
+                    "checked_statement": verdict.get("summary", ""),
+                })
+            brief += "\nRecent checked originals; each receipt limits its uses:\n" + json.dumps(recent, ensure_ascii=False)
     return {
+        **({"previous_whole_review": previous_whole_review} if previous_whole_review else {}),
         "required_refs": list(dict.fromkeys(required)),
         "archive_refs": list(
             dict.fromkeys(ref for ref in archives if ref not in required)
         ),
         "memory_enabled": enabled(root),
-        "brief": research_brief(
-            root, focused=focused, expand=expand, recent_refs=input_refs, index=index
-        ),
+        "brief": brief,
         "obligation_versions": {
             key: row["version"] for key, row in index["obligations"].items()
         },

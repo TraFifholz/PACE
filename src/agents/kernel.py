@@ -87,6 +87,7 @@ def run_math_verifier_kernel(
             refs[key] = ref
     compact = standard_workflow(workdir)
     lean = standard_research(workdir)
+    compare_scope = lean and bool(refs.get("prior_scope_proof"))
     if compact:
         refs.setdefault("proof_file", binding["proof_ref"])
         refs.setdefault("problem_file", work_ref(workdir, "input/problem.md"))
@@ -103,6 +104,8 @@ def run_math_verifier_kernel(
         required = tuple(
             refs[key] for key in ("problem_file", "target_contract_file", "proof_file")
         )
+        if compare_scope:
+            required += (refs["prior_scope_proof"], refs["auditor_file"])
         archives = tuple(
             ref
             for ref in input_refs
@@ -122,14 +125,23 @@ def run_math_verifier_kernel(
     )
     role = replace(_MATH_VERIFIER_KERNEL_ROLE, on_accept=on_accept)
     if compact:
+        def validate_judgment(report):
+            if compare_scope and report.get("scope_unchanged") is False:
+                if set(report) == {"scope_unchanged", "summary"} and report["summary"].strip():
+                    return []
+                return [{"json_pointer": "/scope_unchanged", "reason_code": "scope_referral",
+                         "message": "Return only scope_unchanged=false and the disputed requirement in summary."}]
+            errors = validate_compact_kernel(report, current_finding_refs=current_finding_refs)
+            if compare_scope and report.get("stage_status") not in {"PASS", "MATH_FAIL"}:
+                errors.append({"json_pointer": "/stage_status", "reason_code": "missing_kernel_verdict"})
+            return errors
+
         role = replace(
             role,
-            schema=lambda: compact_kernel_schema(concise_exports=lean),
+            schema=lambda: compact_kernel_schema(concise_exports=lean, compare_scope=compare_scope),
             host_schema_version=COMPACT_KERNEL_VERSION,
             retain_schema_rejected_payload=True,
-            validator=lambda report: validate_compact_kernel(
-                report, current_finding_refs=current_finding_refs
-            ),
+            validator=validate_judgment,
         )
         if not current_finding_refs:
             prompt += (
@@ -155,6 +167,8 @@ def run_math_verifier_kernel(
         **binding,
     }
     call_name = f"math_verifier_kernel_round_{round_index}"
+    if compare_scope:
+        call_name += "_compare_scope"
     result = None
     if compact and output_ref:
         # Recover the completed first evaluation even when interrupted before
@@ -197,10 +211,8 @@ def run_math_verifier_kernel(
         original = result.payload
         if original.get("stage_status") in ("PASS", "MATH_FAIL"):
             cleaned = without_invalid_compact_exports(_record_authorized_exports(original) if lean else original)
-            remaining = validate_json_instance(cleaned, compact_kernel_schema())
-            semantic_errors = validate_compact_kernel(
-                cleaned, current_finding_refs=current_finding_refs
-            )
+            remaining = validate_json_instance(cleaned, compact_kernel_schema(compare_scope=compare_scope))
+            semantic_errors = validate_judgment(cleaned)
             diagnosed = {row["json_pointer"] for row in remaining}
             remaining.extend(
                 row for row in semantic_errors if row["json_pointer"] not in diagnosed
@@ -242,9 +254,14 @@ def run_math_verifier_kernel(
         corrections = 1
         response_ref = str(result.host["response_ref"])
         original = result.payload
+        # A confirmed comparison remains fixed when only the ordinary receipt
+        # needs a delivery patch. Preserve the original for the merged verdict.
+        patchable = original
+        if compare_scope and original.get("scope_unchanged") is True:
+            patchable = {key: value for key, value in original.items() if key != "scope_unchanged"}
         fields = (
-            _compact_correction_fields(original, current_finding_refs)
-            if compact
+            _compact_correction_fields(patchable, current_finding_refs)
+            if compact and (not compare_scope or original.get("scope_unchanged") is True)
             else {}
         )
         needs_evidence = bool({"summary", "proof_location"}.intersection(fields))
@@ -463,8 +480,20 @@ def build_math_verifier_kernel_prompt(
         files.append(f"Optional method index: `{_kernel_method_refs(workdir)[0]}`")
         if hints:
             files.append(
-                "Questions from this candidate's Auditor: "
+                ("Questions from the previous Auditor: " if artifact_refs.get("prior_scope_proof")
+                 else "Questions from this candidate's Auditor: ")
                 + json.dumps(hints, ensure_ascii=False)
+            )
+        if artifact_refs.get("prior_scope_proof"):
+            files.append(
+                "Read the previous manuscript and its scope audit. Compare the current claimed "
+                "objects, quantifiers, hypotheses, requested outputs, answer mode and open cases "
+                "against those passages and the literal target. Two partial answers can cover "
+                "different requirements or parameter ranges. If any coverage judgment changes "
+                "or is uncertain, return only scope_unchanged=false and the disputed requirement "
+                "in summary. Otherwise return scope_unchanged=true together with your full, "
+                "independent mathematical verdict on the current manuscript, including changed "
+                "arguments and their downstream uses."
             )
         return render_role_task(
             "kernel/research.md" if standard_research(workdir) else "kernel/role.md",
@@ -587,7 +616,7 @@ def _record_authorized_exports(report):
     ]}
 
 
-def compact_kernel_schema(*, concise_exports=False) -> dict[str, Any]:
+def compact_kernel_schema(*, concise_exports=False, compare_scope=False) -> dict[str, Any]:
     fields = math_verifier_kernel_output_schema()["properties"]
     # Reuse is opt-in. Only exporting a separate lemma requires its scoped evidence.
     text = {**STRING, "minLength": 1}
@@ -605,6 +634,11 @@ def compact_kernel_schema(*, concise_exports=False) -> dict[str, Any]:
         del lemma["properties"]["status"]
     lemma["required"] = list(lemma["properties"])
     fields.update(summary=text, proof_location=text, relation_checks=array_of(lemma))
+    if compare_scope:
+        fields["scope_unchanged"] = {"type": "boolean"}
+        # A valid mathematical verdict may omit the comparison. The Host then
+        # requests an independent audit; only explicit confirmation permits reuse.
+        return closed_object(fields, required=("summary",))
     return closed_object(fields, required=("stage_status", "summary", "proof_location"))
 
 

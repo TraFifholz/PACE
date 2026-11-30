@@ -599,6 +599,8 @@ class DirectorLedEngine(AssignmentExecutor):
                         )
                     for key in inputs.keys() - {
                         "brief",
+                        # A restored decision uses its own frozen view of prior reviews.
+                        "previous_whole_review",
                         "required_refs",
                         "archive_refs",
                     }:

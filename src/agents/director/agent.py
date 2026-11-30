@@ -167,10 +167,28 @@ def run_global_director(
 
     from pace.runtime.prompts import standard_research
 
+    standard = standard_research(workdir)
     schema = director_decision_schema(
-        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled,
-        standard=standard_research(workdir),
+        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard,
     )
+    previous = decision_inputs.get("previous_whole_review", {})
+    incumbent = decision_inputs.get("accepted_candidate_ref")
+    review_ref = previous.get("ref") or incumbent
+    at_limit = proof_states_remaining == 0 or research_rounds_remaining in (0, 1)
+    # At the boundary a final assembly may include later work, or repair a
+    # rejected whole. With only the accepted manuscript, STOP already delivers it.
+    final_assembly = at_limit and (
+        not previous or previous["later_material"] or not incumbent
+        or previous["ref"] != str(Path(incumbent).parent / "verification/verification.json")
+    )
+    needs_scope_question = standard and review_ref and not final_assembly
+    if needs_scope_question:
+        final_prompt += (
+            f"\nPrevious whole review: {review_ref}. For another whole Prover, use REASSESS, "
+            "cite the evidence in change_refs and identify the new whole-target scope question in rationale. "
+            "For a local correction, application or bridge dispatch only that inference to Research. "
+            "A checked supplement may guide the next task immediately.\n"
+        )
 
     def validate(payload: dict[str, Any]) -> list[dict[str, Any]]:
         issues = []
@@ -215,6 +233,27 @@ def run_global_director(
                             related_fields=() if i else tuple(key for key in decision.to_json()
                                     if key not in {"action", "parallel_tasks"}),
                         ))
+            if needs_scope_question:
+                for i, task in enumerate((decision, *decision.parallel_tasks)):
+                    if task.agent_id != "prover" or (
+                        task.next_step_kind == "REASSESS" and task.change_refs and task.rationale.strip()
+                    ):
+                        continue
+                    prefix = "" if i == 0 else f"parallel_tasks/{i - 1}/"
+                    # With no remaining work, a corrected single dispatch may return the
+                    # existing candidate through STOP. Preserve an independent companion.
+                    end_fields = ("action", "stop_reason") if at_limit and incumbent and not decision.parallel_tasks else ()
+                    issues.append(DirectorProtocolError(
+                        "Another whole proof needs a new whole-target scope question in rationale, "
+                        "REASSESS and its evidence in change_refs. For a local addition dispatch Research "
+                        "with its checked base or a specific application. Reuse an already checked original.",
+                        field=prefix + "agent_id",
+                        related_fields=tuple(prefix + key for key in (
+                            "next_step_kind", "change_refs", "rationale", "input_refs", "archive_refs",
+                            "prompt_brief", "obligation_ids", "branch_id", "review_uses",
+                            "research_operation", "research_problem_ref", *end_fields,
+                        )),
+                    ))
             if survey_remaining < MAX_SURVEY_CALLS:
                 for task, prefix in surveys:
                     repeated = _repeated_survey_assignment(Path(workdir), task)
@@ -478,6 +517,13 @@ def run_global_director(
     correction = render_prompt_template(
         "director/receipt_correction.md", workdir=workdir, receipt_ref=raw_ref
     )
+    if needs_scope_question:
+        correction += (
+            "\nIf the rejected choice was a repeated assembly, keep its mathematical objective. "
+            "Assign the local inference to Research, or identify the material whole-target question "
+            "and its evidence for Prover. At the terminal boundary STOP can deliver an already "
+            "accepted answer. Preserve unrelated parallel work.\n"
+        )
     if rejected_stop:
         correction = render_prompt_template(
             "director/stop_correction.md",

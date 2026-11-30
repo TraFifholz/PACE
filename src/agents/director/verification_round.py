@@ -23,6 +23,7 @@ from pace.artifacts.workspace import (
     work_ref,
 )
 from pace.contracts.problem.target import target_contract_text
+from pace.contracts.proof.binding import read_scope_basis
 from pace.contracts.research.memory import digest
 from pace.contracts.verification import decision as verification_decision
 from pace.runtime.json_values import (
@@ -57,10 +58,11 @@ class VerificationContext:
     report_artifact_ref: str = ""
     search_context_refs: dict[str, str] = field(default_factory=dict)
     agent_call_ids: dict[str, str] = field(default_factory=dict)
+    prior_scope: dict[str, str] | None = None
 
 
 def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
-    """Run one structural-first verification pass for the current proof."""
+    """Bind the current mathematics to a fresh or explicitly confirmed scope judgment."""
 
     proof_id = _require_binding_value(ctx.proof_id, "proof_id")
     proof_ref = _require_binding_value(ctx.proof_artifact_ref, "proof_ref")
@@ -121,17 +123,9 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
     }
     audit_task = f"round-{ctx.round_index:04d}-auditor"
     kernel_task = f"round-{ctx.round_index:04d}-kernel"
-    publish_progress(
-        ctx.workdir,
-        **progress_context,
-        task_id=audit_task,
-        stage="auditor",
-        status="started",
-    )
-
     auditor = None
 
-    def accept_audit(payload):
+    def accept_audit(payload, *, basis=None):
         nonlocal auditor
         report = attach_proof_contract_audit_metadata(
             payload,
@@ -140,6 +134,9 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
             literal_target=target_contract_text(canonical_target),
             target_contract_id=target_contract_id,
         )
+        report.pop("scope_basis", None)
+        if basis:
+            report.update(authority="Host", scope_basis=basis)
         if ctx.auditor_artifact_ref:
             _write_workspace_json(
                 ctx.workdir, ctx.auditor_artifact_ref, report, "auditor_artifact_ref"
@@ -150,7 +147,27 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
         ctx.auditor_artifact_ref, "contract_status", {"PASS", "FAIL"}
     )
     auditor = cached_audit
+    if auditor and "scope_basis" in auditor and auditor["scope_basis"] != ctx.prior_scope:
+        auditor = None
+    compared_kernel = None
+    if ctx.prior_scope and (auditor is None or auditor.get("scope_basis")):
+        prior = read_scope_basis(ctx.workdir, ctx.prior_scope, proof_ref, target_contract_id)
+        comparison = _compare_scope(ctx, input_ref, prior_scope=ctx.prior_scope)
+        if comparison.get("scope_unchanged") is True:
+            # Only the disposition carries forward. Old manuscript locations and
+            # mathematical evidence continue to belong to the original Auditor.
+            accept_audit(
+                {key: prior[key] for key in ("contract_status", "target_complete", "answer_mode")},
+                basis=ctx.prior_scope,
+            )
+            compared_kernel = comparison
+        else:
+            # A referral belongs to the comparison call. A structural rejection
+            # can end verification before a mathematical assessment is attempted.
+            ctx.agent_call_ids.pop("kernel", None)
+            auditor = None
     if auditor is None:
+        publish_progress(ctx.workdir, **progress_context, task_id=audit_task, stage="auditor", status="started")
         response = ctx.contract_audit_runner(accept_audit)
         if auditor is None:
             accept_audit(response)
@@ -166,9 +183,9 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
             **progress_context,
             task_id=audit_task,
             stage="auditor",
-            status="completed" if audit_status == "PASS" else "needs_work",
+            status="skipped" if compared_kernel else "completed" if audit_status == "PASS" else "needs_work",
         )
-    audit_digest = digest(auditor)
+    audit_digest = auditor["scope_basis"]["auditor_digest"] if compared_kernel else digest(auditor)
 
     kernel = None
 
@@ -188,9 +205,12 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
             )
         kernel = report
 
-    kernel = saved_report(
-        ctx.kernel_artifact_ref, "stage_status", {"PASS", "MATH_FAIL"}
-    )
+    if compared_kernel:
+        accept_kernel(compared_kernel)
+    else:
+        kernel = saved_report(ctx.kernel_artifact_ref, "stage_status", {"PASS", "MATH_FAIL"})
+        if kernel and kernel.get("auditor_digest", audit_digest if cached_audit else None) != audit_digest:
+            kernel = None
     return_for_scope = standard_workflow(
         ctx.workdir
     ) and verification_decision.requires_scope_repair(auditor)
@@ -217,12 +237,7 @@ def run_verification_round(ctx: VerificationContext) -> dict[str, Any]:
                 "reason": "awaiting a completed structural audit",
             }
         )
-    elif (
-        kernel is None
-        or kernel.get("auditor_digest", audit_digest if cached_audit else None)
-        != audit_digest
-    ):
-        kernel = None
+    elif kernel is None:
         publish_progress(
             ctx.workdir,
             **progress_context,
@@ -307,11 +322,46 @@ def _update_agent_call_output(
     )
 
 
+def _compare_scope(ctx, input_ref, *, prior_scope):
+    """A referral or an independent verdict, durably saved before the next stage."""
+    ref = str(Path(ctx.report_artifact_ref).with_name("kernel_scope_comparison.json"))
+    identity = {
+        "verification_inputs_digest": digest((ctx.workdir / input_ref).read_bytes()),
+        "scope_basis": prior_scope,
+    }
+    path = ctx.workdir / ref
+    if path.is_file():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if saved["inputs"] != identity:
+            raise ValueError("scope comparison belongs to a different manuscript or scope review")
+        return saved["judgment"]
+
+    def accept(judgment):
+        if judgment.get("scope_unchanged") is not False and judgment.get("stage_status") not in {"PASS", "MATH_FAIL"}:
+            raise ValueError(f"Kernel scope comparison incomplete: {judgment.get('interface_failure', {})}")
+        _write_workspace_json(ctx.workdir, ref, {"inputs": identity, "judgment": judgment}, "scope comparison")
+
+    publish_progress(
+        ctx.workdir, round_index=ctx.round_index, task_id=f"round-{ctx.round_index:04d}-kernel",
+        parent_task_id=f"round-{ctx.round_index:04d}", stage="kernel", status="started",
+    )
+    result = _run_kernel(
+        ctx, target_contract_id=ctx.canonical_target["contract_id"], on_accept=accept,
+        prior_scope=prior_scope, output_ref=ref,
+    )
+    if not path.is_file():
+        accept(result)
+    _update_agent_call_output(ctx, role_key="kernel", artifact_ref=ref)
+    return json.loads(path.read_text(encoding="utf-8"))["judgment"]
+
+
 def _run_kernel(
     ctx: VerificationContext,
     *,
     target_contract_id: str,
     on_accept,
+    prior_scope=None,
+    output_ref=None,
 ) -> dict[str, Any]:
     brief_ref = work_ref(ctx.workdir, "input/problem_brief.md")
     return run_math_verifier_kernel(
@@ -331,9 +381,10 @@ def _run_kernel(
             "proof_file": ctx.proof_artifact_ref,
             "plan_file": ctx.plan_artifact_ref,
             "source_file": ctx.authority_artifact_ref,
-            "auditor_file": ctx.auditor_artifact_ref,
+            "auditor_file": prior_scope["auditor_ref"] if prior_scope else ctx.auditor_artifact_ref,
+            **({"prior_scope_proof": prior_scope["proof_ref"]} if prior_scope else {}),
         },
-        output_ref=ctx.kernel_artifact_ref,
+        output_ref=output_ref or ctx.kernel_artifact_ref,
         call_metadata=ctx.agent_call_ids,
         on_accept=on_accept,
     )

@@ -497,6 +497,18 @@ def check_finding_record(
         )
 
 
+def checked_finding_statement(root: Path, source: str, receipt: str, *, target_id: str | None) -> str:
+    """Resolve standalone mathematical authority independently of catalogue identity."""
+    record = read_json(root, receipt)
+    verdict = record.get("verdict", {})
+    if (not record.get("source_binding") or verdict.get("stage_status") != "PASS"
+            or verdict.get("reuse_authorized") is not True or not verdict.get("summary")
+            or (target_id is not None and record["target_contract_id"] != target_id)):
+        return ""
+    check_finding_record(root, source, record["target_contract_id"], record)
+    return verdict["summary"]
+
+
 def load_application_review(root: Path, app: dict) -> dict | None:
     """Resolve a scope's reference to the single, immutable manuscript review."""
     ref = str(

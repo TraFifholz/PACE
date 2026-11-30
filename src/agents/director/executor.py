@@ -1279,7 +1279,11 @@ class AssignmentExecutor:
                 state,
                 phase="FINALIZE",
                 terminal_result="PASS",
-                stop_reason="Auditor and Kernel accepted the same candidate.",
+                stop_reason=(
+                    "Kernel confirmed the previous coverage and accepted the revised candidate."
+                    if resolved.get("auditor", {}).get("scope_basis")
+                    else "Auditor and Kernel accepted the same candidate."
+                ),
             )
             if self.commit_progress:
                 state = self.after_candidate_pass(

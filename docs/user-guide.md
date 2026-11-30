@@ -249,8 +249,22 @@ For a local improvement of one independently accepted original, Director can
 assign Research a `STRENGTHEN` task. Its single `change_refs` entry fixes the
 exact base version. Research writes the new claim, changed conditions and proof
 of the bridge to that base. The verifier independently judges the addendum and
-each proposed use, with the base and its receipt available on demand. A combined
-construction or whole-target replacement follows the Prover, Auditor and Kernel path.
+each proposed use, with the base and its receipt available on demand. Research can
+also submit just the inference connecting several checked originals. A local
+review runs without a separate whole-target Auditor. Its receipt can guide the
+next assignment immediately, even when the catalogue entry stays at its current
+version. Standalone reuse needs explicit authorization.
+
+After a whole review, an interim Prover assignment uses `REASSESS`. The Director
+identifies the new whole-target scope question in its rationale and cites the
+changed evidence in `change_refs`. First assemblies and explicit scope
+reassessments receive a separate Auditor review. For a final assembly within
+the same coverage, use `CONTINUE`. The Kernel compares the new manuscript
+with the earlier audited original and judges the new mathematics. If coverage
+changes or is uncertain, the Kernel sends the disputed requirement to the
+Auditor before completing mathematical verification. When an approach fails,
+Director compares a concrete repair with a different mechanism or another open
+part of the original question; previously reviewed lemmas retain their scope.
 Survey does not trigger this progress call.
 Proof mode also reports after each Prover handoff, before independent verification.
 Its progress receipt leaves applications empty: the existing whole-proof verifier

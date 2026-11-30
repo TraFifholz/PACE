@@ -45,7 +45,7 @@ def run_proof_contract_auditor(
     metadata = {}
     if lean:
         required = tuple(dict.fromkeys(
-            artifact_refs[name] for name in ("problem_file", "target_contract_file", "proof_file")
+            artifact_refs[name] for name in ("problem_file", "target_contract_file", "proof_file", "scope_question_file")
             if artifact_refs.get(name)
         ))
         metadata["archive_refs"] = [
@@ -194,6 +194,7 @@ def build_proof_contract_auditor_prompt(
             artifact_refs.get("source_file", "" if lean else "memory/plan_source_bundle.json"),
         ),
         ("on-demand Plan context", artifact_refs.get("plan_file", "")),
+        ("coverage question referred by the Kernel", artifact_refs.get("scope_question_file", "")),
         (
             "current verified mathematical progress",
             artifact_refs.get("verified_progress_file", ""),
@@ -209,7 +210,7 @@ def build_proof_contract_auditor_prompt(
         if path:
             if lean and is_rci_critic_material(path):
                 continue
-            if lean and path not in {artifact_refs.get(key) for key in ("problem_file", "target_contract_file", "proof_file")}:
+            if lean and path not in {artifact_refs.get(key) for key in ("problem_file", "target_contract_file", "proof_file", "scope_question_file")}:
                 purpose = "on demand: " + purpose.removeprefix("on-demand ")
             unique_files.setdefault(path, purpose)
     file_lines = "\n".join(

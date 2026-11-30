@@ -1,10 +1,9 @@
 """Default verification boundary for the Director-led engine.
 
 The Director-led loop deliberately keeps the selected specialist opaque.  A
-Prover handoff is different: its file is a candidate mathematical artifact and
-must cross the existing Proof Contract Auditor and Math Verifier Kernel before
-the loop can report success.  This module adapts that existing verification
-boundary to the small callback protocol used by :mod:`director_led`.
+Prover handoff is different: its file needs a bound scope judgment and an
+independent mathematical verdict before the loop can report success. This module
+adapts the verification boundary to the callback used by :mod:`director_led`.
 
 The callback never interprets a transport response as a proof.  It accepts only
 the explicitly named deliverable file, binds that file to the canonical target,
@@ -32,6 +31,7 @@ from pace.artifacts.workspace import (
     work_ref,
 )
 from pace.contracts.proof.binding import (
+    ProofBindingError,
     load_active_target,
     read_verification_report,
     resolve_proof_binding,
@@ -39,8 +39,10 @@ from pace.contracts.proof.binding import (
     resolve_verification_binding,
     write_proof_manifest,
 )
+from pace.contracts.research.memory import digest
 from pace.runtime.identifiers import new_id
 from pace.runtime.json_values import as_dict as _as_dict
+from pace.runtime.prompts import standard_research
 
 
 class DirectorVerifierError(RuntimeError):
@@ -63,6 +65,7 @@ def build_default_verifier(
         result: Mapping[str, Any],
         result_ref: str,
         round_index: int,
+        decision=None,
     ) -> dict[str, str]:
         return _verify_candidate(
             llm=llm,
@@ -72,6 +75,7 @@ def build_default_verifier(
             result=result,
             result_ref=result_ref,
             round_index=round_index,
+            continue_scope=decision is not None and decision.next_step_kind in {"CONTINUE", "APPLY_EXISTING"},
         )
 
     return verify
@@ -86,6 +90,7 @@ def _verify_candidate(
     result: Mapping[str, Any],
     result_ref: str,
     round_index: int,
+    continue_scope: bool = False,
 ) -> dict[str, str]:
     """Persist independent reports once and return references to their outcome."""
 
@@ -214,6 +219,7 @@ def _verify_candidate(
             _safe_output_path(root, reference, field)
         for name in (
             "proof_contract_audit.json",
+            "kernel_scope_comparison.json",
             "math_verifier_kernel.json",
             "final_result.json",
             "repair_progress.json",
@@ -250,6 +256,11 @@ def _verify_candidate(
                 run_proof_contract_auditor,
             )
 
+            comparison_ref = f"{state_dir}/kernel_scope_comparison.json"
+            if (root / comparison_ref).is_file():
+                comparison = _read_object(root / comparison_ref)
+                if comparison["judgment"].get("scope_unchanged") is False:
+                    artifact_refs["scope_question_file"] = comparison_ref
             return run_proof_contract_auditor(
                 llm=llm,
                 workdir=root,
@@ -284,6 +295,10 @@ def _verify_candidate(
             previous_proof_id=previous_proof_id,
             previous_math_verifier_kernel=previous_kernel,
             agent_call_ids=verification_call_ids,
+            prior_scope=(
+                _prior_scope(root, context.get("completed_result_refs", ()), result_ref, target_id)
+                if continue_scope and standard_research(root) else None
+            ),
         )
         report = run_verification_round(verification_context)
         final = _read_object(root / report["final_result_ref"])
@@ -420,6 +435,47 @@ def _write_repair_context(
         },
     )
     return reference
+
+
+def _prior_scope(root, completed_refs, current_result, target_id):
+    """Use only the latest earlier whole review from this dispatch's committed history."""
+    turn = Path(work_ref(root))
+    for ref in reversed(completed_refs):
+        path = Path(ref)
+        if path.name != "agent_result.json" or path.parent.parent != turn or ref == current_result:
+            continue
+        result = _read_object(_resolve_file(root, ref, "completed_result_ref"))
+        if result.get("agent_id") != "prover" or result.get("status") != "SUCCEEDED":
+            continue
+        envelope_ref = str(path.parent / "verification/verification.json")
+        envelope = _resolve_optional_file(root, envelope_ref, "previous_verification_ref")
+        if envelope is None:
+            return None
+        checkpoint = _read_object(envelope)
+        if checkpoint.get("specialist_result_ref") != ref:
+            return None
+        try:
+            prior = resolve_verification(
+                root, checkpoint["verification"], candidate_ref=result["deliverable_ref"],
+                target_contract_id=target_id,
+            )
+        except ProofBindingError:
+            return None
+        audit = prior.get("auditor", {})
+        if (prior["status"] not in {"PASS", "FAILED"} or audit.get("contract_status") != "PASS"
+                or not isinstance(audit.get("target_complete"), bool) or not audit.get("answer_mode")):
+            return None
+        # Consecutive revisions keep comparing against the independently audited original.
+        if audit.get("scope_basis"):
+            return audit["scope_basis"]
+        if audit.get("authority") != "ProofContractAuditor":
+            return None
+        proof = prior["artifact_refs"]["proof"]
+        return {
+            "proof_ref": proof, "proof_digest": digest((root / proof).read_bytes()),
+            "auditor_ref": prior["artifact_refs"]["auditor"], "auditor_digest": digest(audit),
+        }
+    return None
 
 
 def _previous_candidate(

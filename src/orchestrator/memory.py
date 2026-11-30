@@ -791,6 +791,27 @@ def research_brief(
             active.update(row.get("parent_ids", ()))
             active.update(i for group in row.get("premise_groups", ()) for i in group)
         obligations = {i: row for i, row in obligations.items() if i in active}
+    # When recent work circles one obstacle, surface the latest original from
+    # each other recorded question or branch. The Director decides its merit.
+    alternatives = []
+    if focused and target_progress["attempts_without_target_progress"] >= 3:
+        from pace.runtime.prompts import standard_research
+
+        if standard_research(root):
+            recent = {a["result_ref"] for a in attempts}
+            represented = set()
+            for earlier in reversed(index["attempts"]):
+                key = (earlier["branch_id"], tuple(sorted(earlier["obligation_ids"])),
+                       earlier.get("research_problem_ref", ""))
+                if key in represented:
+                    continue
+                represented.add(key)
+                if earlier["result_ref"] not in recent:
+                    alternatives.append({
+                        "obligation_ids": earlier["obligation_ids"],
+                        "result_ref": earlier["result_ref"],
+                        "attempt": earlier["attempt"],
+                    })
     return (
         "\nResearch memory (SEARCH_CONTEXT_ONLY; read bound evidence before reuse):\n"
         + json.dumps(
@@ -857,6 +878,7 @@ def research_brief(
                     else {}
                 ),
                 "target_progress": target_progress,
+                **({"other_recorded_routes": alternatives} if alternatives else {}),
                 "reassessment_due": [
                     k
                     for k, v in counts.items()

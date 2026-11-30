@@ -334,8 +334,17 @@ def write_dependency_manifest(
     if pin_versions:
         # Another round can publish an update between dispatch and assembly.
         history = _read_state(workdir / FINDINGS_STATE_REF, {"publications": []})
-        rows = [row for row in history["publications"] if row["finding_id"]
-                and {row["source_ref"], row["verification_ref"]} <= selected]
+        from pace.contracts.research.memory import checked_finding_statement
+
+        rows = []
+        for row in history["publications"]:
+            source, receipt = row["source_ref"], row["verification_ref"]
+            if not {source, receipt} <= selected:
+                continue
+            if row["finding_id"]:
+                rows.append(row)
+            elif statement := checked_finding_statement(workdir, source, receipt, target_id=target_contract_id):
+                rows.append({**row, "checked_statement": statement})
     else:
         rows = [row for row in finding_entries(workdir)
                 if {row["source_ref"], row["verification_ref"], row["ref"]} & selected] if selected else []
@@ -345,7 +354,8 @@ def write_dependency_manifest(
         body = source.read_bytes()
         entries.append(
             {
-                "finding_id": row["finding_id"],
+                **({"finding_id": row["finding_id"]} if row["finding_id"] else
+                   {"checked_statement": row["checked_statement"]}),
                 "source_ref": row["source_ref"],
                 "source_lines": [1, len(body.decode("utf-8").splitlines())],
                 "source_sha256": hashlib.sha256(body).hexdigest(),

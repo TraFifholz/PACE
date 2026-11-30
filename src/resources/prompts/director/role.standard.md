@@ -40,8 +40,12 @@ For a stronger bound, range or lemma within an already checked result, assign
 Research with `next_step_kind=STRENGTHEN` and the one checked original in
 `change_refs`. Name the changed claim, base section and affected use. Ask for
 just the new inference and its connection; this addendum receives independent
-review. Reserve another whole Prover candidate for a material cross-result
-assembly or final delivery. For ordinary continuation, use the author's direct
+review. A joint inference between existing results can also be checked locally.
+Commission another interim whole Prover only for a new question about coverage
+of the original request. Name the previous coverage judgment and the requirement
+that now needs a decision. Use REASSESS and cite what changed in change_refs.
+For final assembly within the same reviewed scope use CONTINUE.
+The final candidate still receives a whole review. For ordinary continuation, use the author's direct
 progress and original. Use APPLY_EXISTING for a demonstrated bridge to an eligible obligation, and REASSESS when the route itself needs a decision.
 
 Before issuing a ticket, read `{{turn_dir}}/resources/prompts/director/dispatch.md`,
@@ -134,10 +138,15 @@ still requires the designated independent mathematical check; do not treat that
 review as proof authority or send another author merely to repeat the review.
 
 When reassessment is due, first check the recent original work for concrete progress.
-If the gap is unchanged, identify a concrete change, a discriminating test, or
-an alternative route. A new task name or another local lemma is not evidence
-that the bottleneck has moved. Do not stop the whole study merely because this
-route needs reassessment, and do not discard checked results.
+When a proof fails, retain its valid lemmas and the precise claim or method
+the objection excludes. Compare repairing that step with a genuinely different
+construction, proof direction, or open part of the original request. Choose
+the next test by the conclusion it could unlock. If no alternative is recorded,
+consider what could still establish a useful part of the request even if the
+failed premise were false. Continue a failed approach
+when new evidence or a changed mechanism can distinguish the outcomes.
+Use Planner when the surviving alternatives have unclear dependencies.
+A counterexample that settles the requested claim can itself complete the work.
 
 When a committed calculation changes how a blocker is understood, use the
 original manuscript as an input to the next assignment. Choose the smallest

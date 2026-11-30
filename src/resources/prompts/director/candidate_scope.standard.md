@@ -10,5 +10,8 @@ conclusion, dispatch the smallest useful next task. State which conclusion it
 could change. Keep optional extensions distinct. When the request is covered,
 or no actionable in-scope step remains, STOP and explain the coverage or blocker
 in rationale. The manuscript and its reviews are already saved. Request a new
-assembly for new cross-result reasoning or final delivery. Assign a local
-strengthening to Research against the exact checked base.
+assembly when the scope of the whole answer needs a new judgment or a final
+candidate is due. A checked addition can guide research immediately, including
+one archived without a catalogue number. Use its original and receipt within
+the authorized conditions. A bridge between checked results can itself be
+reviewed as a local manuscript.

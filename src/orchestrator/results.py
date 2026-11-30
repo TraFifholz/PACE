@@ -33,11 +33,18 @@ def _finding_link(root: Path, row: dict, document: Path) -> str:
     return f"- [{label}]({link})"
 
 
-def refresh_findings_indexes(workdir: Path) -> None:
+def refresh_findings_indexes(workdir: Path, *, incremental: bool = False) -> None:
     """Refresh current entries and immutable sources without replacing editorial navigation."""
     root = Path(workdir)
-    state = _read_state(root / FINDINGS_STATE_REF, {"entries": [], "publications": []})
+    ledger = root / FINDINGS_STATE_REF
     document = root / FINDINGS_ARCHIVE_REF
+    catalog = root / FINDINGS_CATALOG_REF
+    index = root / FINDINGS_INDEX_REF
+    # The archive is written last; its age is only a navigation cache hint.
+    if (incremental and document.is_file() and catalog.is_file() and index.is_file()
+            and document.stat().st_mtime_ns > ledger.stat().st_mtime_ns):
+        return
+    state = _read_state(ledger, {"entries": [], "publications": []})
     lines = [
         "# 核验原稿档案",
         "",
@@ -53,14 +60,8 @@ def refresh_findings_indexes(workdir: Path) -> None:
         lines.extend([f"## {turn_id}", ""])
         for row in rows:
             source = root / row["source_ref"]
-            title = next(
-                (
-                    line[2:].strip()
-                    for line in source.read_text(encoding="utf-8").splitlines()
-                    if line.startswith("# ")
-                ),
-                source.name,
-            )
+            with source.open(encoding="utf-8") as manuscript:
+                title = next((line[2:].strip() for line in manuscript if line.startswith("# ")), source.name)
             label = (
                 f"{row['finding_id']} · " if row["finding_id"] else "支撑材料或报告 · "
             )
@@ -70,13 +71,10 @@ def refresh_findings_indexes(workdir: Path) -> None:
             ).as_posix()
             lines.append(f"- [{label}{title}]({original}) · [核验记录]({verification})")
         lines.append("")
-    _write_text_atomic(document, "\n".join(lines).rstrip() + "\n")
-    catalog = root / FINDINGS_CATALOG_REF
-    rows = [_finding_link(root, row, catalog) for row in finding_entries(root)]
-    _write_text_atomic(
-        catalog, "# 当前成果条目\n\n" + "\n".join(rows or ["尚无独立成果。"]) + "\n"
-    )
-    index = root / FINDINGS_INDEX_REF
+    rows = [_finding_link(root, row, catalog) for row in state["entries"] if (root / row["ref"]).is_file()]
+    contents = "# 当前成果条目\n\n" + "\n".join(rows or ["尚无独立成果。"]) + "\n"
+    if not incremental or not catalog.is_file() or catalog.read_text(encoding="utf-8") != contents:
+        _write_text_atomic(catalog, contents)
     if not index.is_file():
         _write_text_atomic(
             index,
@@ -84,6 +82,7 @@ def refresh_findings_indexes(workdir: Path) -> None:
             "主题说明与适用范围可在此整理，发布新稿不会覆盖本页。\n\n"
             "- [当前成果条目](catalog.md)\n- [核验原稿档案](archive.md)\n",
         )
+    _write_text_atomic(document, "\n".join(lines).rstrip() + "\n")
 
 
 def publish_finding(workdir: Path, **kwargs) -> str:
@@ -97,6 +96,7 @@ def publish_stage_findings(
 ) -> None:
     """Publish only the receipts already delivered by independent turn-level checks."""
     from pace.contracts.research.memory import check_finding_record
+    from pace.runtime.prompts import standard_research
     from pace.orchestrator.memory import (
         refresh_application_memory,
         refresh_memory_index,
@@ -104,6 +104,11 @@ def publish_stage_findings(
     )
 
     root = Path(workdir)
+    # Commit verdicts individually. Rebuild navigation once after the batch so
+    # a later task can cite an increment without commissioning a cumulative draft.
+    batch_indexes = standard_research(root)
+    publish = persist_finding if batch_indexes else publish_finding
+    has_review = False
     for result_ref in dict.fromkeys(completed_result_refs):
         if Path(result_ref).name != "agent_result.json":
             continue
@@ -124,7 +129,8 @@ def publish_stage_findings(
             )
             if verdict["status"] != "PASS" or receipt["specialist_result_ref"] != result_ref:
                 raise ValueError("candidate publication requires its own accepted verification")
-            publish_finding(
+            has_review = True
+            publish(
                 root, source_ref=candidate,
                 verification_ref=verdict["artifact_refs"]["verification"],
                 round_index=receipt["round_index"], publication=verdict["kernel"]["publication"],
@@ -142,13 +148,16 @@ def publish_stage_findings(
             check_finding_record(root, ref, target["contract_id"], record)
             if record["verdict"].get("stage_status") == "PASS":
                 assignment = json.loads((folder / "assignment/task.json").read_text())
-                publish_finding(
+                has_review = True
+                publish(
                     root,
                     source_ref=draft.relative_to(root).as_posix(),
                     verification_ref=receipt.relative_to(root).as_posix(),
                     round_index=assignment["round_index"],
                     publication=record["verdict"]["publication"],
                 )
+    if batch_indexes and has_review:
+        refresh_findings_indexes(root, incremental=True)
     refresh_application_memory(root)
     update_research_costs(root)
     refresh_memory_index(root)

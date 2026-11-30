@@ -25,7 +25,7 @@ from pace.artifacts.workspace import (
     is_rci_critic_material,
     work_ref,
 )
-from pace.runtime.prompts import standard_workflow
+from pace.runtime.prompts import standard_research, standard_workflow
 from pace.runtime.semantic import SemanticInterfaceFailure, StructuredSemanticResult
 
 logger = logging.getLogger(__name__)
@@ -188,30 +188,25 @@ def _manuscript_sources(
 
 
 def _checked_premises(root, refs, draft_ref):
-    """Project a published Host-bound verdict only for a directly cited source."""
-    from pace.contracts.research.memory import check_finding_record, read_json
+    """Project a bound, explicitly reusable verdict for a directly cited original."""
+    from pace.contracts.research.memory import checked_finding_statement, read_json
 
     available = set(refs)
     checked = {}
     if not (root / FINDINGS_STATE_REF).is_file():
         return checked
     state = read_json(root, FINDINGS_STATE_REF)
+    standard = standard_research(root)
+    target = read_json(root, work_ref(root, "input/target_contract.json"))["contract_id"] if standard else None
     for row in state["publications"]:
-        if not row["ref"]:
+        if not row["ref"] and not standard:
             continue
         source, receipt = row["source_ref"], row["verification_ref"]
         if source == draft_ref or not {source, receipt} <= available:
             continue
-        record = read_json(root, receipt)
-        verdict = record.get("verdict", {})
-        if (
-            record.get("source_binding")
-            and verdict.get("stage_status") == "PASS"
-            and verdict.get("reuse_authorized") is True
-            and verdict.get("summary")
-        ):
-            check_finding_record(root, source, record["target_contract_id"], record)
-            checked[source] = (receipt, verdict["summary"])
+        statement = checked_finding_statement(root, source, receipt, target_id=target)
+        if statement:
+            checked[source] = (receipt, statement)
     return checked
 
 

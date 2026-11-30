@@ -308,6 +308,7 @@ def resolve_verification_binding(
         ):
             raise ProofBindingError("invalid deferred Kernel record for this turn")
     _validate_verifier_bindings(
+        root=root,
         auditor=auditor,
         kernel=kernel,
         proof_id=binding["proof_id"],
@@ -468,6 +469,7 @@ def resolve_verification(
         )
     if reports["kernel"]:
         _validate_verifier_bindings(
+            root=root,
             auditor=reports["auditor"],
             kernel=reports["kernel"],
             proof_id=report["proof_id"],
@@ -486,8 +488,33 @@ def resolve_verification(
     }
 
 
+def read_scope_basis(root: Path, basis: Mapping, proof_ref: str, target_contract_id: str) -> dict:
+    """Resolve the immutable original behind a carried whole-target judgment."""
+    from pace.contracts.research.memory import digest
+
+    def round_number(path):
+        folder = path.parent.name
+        return int(folder[5:]) if folder.startswith("round") and folder[5:].isdigit() else 0
+
+    original = Path(basis["proof_ref"])
+    current = Path(proof_ref)
+    if (original.parent.parent != current.parent.parent
+            or not 0 < round_number(original) < round_number(current)
+            or basis["auditor_ref"] != str(original.parent / "verification/proof_contract_audit.json")):
+        raise ProofBindingError("scope basis must name an earlier whole review in this turn")
+    source = _resolve_relative_path(root, basis["proof_ref"], "previous proof")
+    audit = _read_object(_resolve_relative_path(root, basis["auditor_ref"], "previous scope audit"), "prior audit")
+    if (audit.get("authority") != "ProofContractAuditor" or audit.get("contract_status") != "PASS"
+            or audit.get("artifact_identity", {}).get("proof_ref") != basis["proof_ref"]
+            or audit.get("target_identity", {}).get("target_contract_id") != target_contract_id
+            or digest(source.read_bytes()) != basis["proof_digest"] or digest(audit) != basis["auditor_digest"]):
+        raise ProofBindingError("previous scope review or manuscript has changed", code=IDENTITY_MISMATCH)
+    return audit
+
+
 def _validate_verifier_bindings(
     *,
+    root: Path,
     auditor: dict[str, Any],
     kernel: dict[str, Any],
     proof_id: str,
@@ -496,7 +523,16 @@ def _validate_verifier_bindings(
 ) -> None:
     from pace.contracts.research.memory import digest
 
-    if "auditor_digest" in kernel and kernel["auditor_digest"] != digest(auditor):
+    if auditor.get("authority") == "Host" or "scope_basis" in auditor:
+        basis = auditor.get("scope_basis")
+        if not isinstance(basis, dict) or auditor.get("authority") != "Host":
+            raise ProofBindingError("missing provenance for inherited scope")
+        prior = read_scope_basis(root, basis, proof_ref, target_contract_id)
+        if (any(auditor.get(key) != prior.get(key) for key in ("contract_status", "target_complete", "answer_mode"))
+                or kernel.get("scope_unchanged") is not True
+                or kernel.get("auditor_digest") != basis["auditor_digest"]):
+            raise ProofBindingError("current Kernel did not confirm the inherited coverage", code=IDENTITY_MISMATCH)
+    elif "auditor_digest" in kernel and kernel["auditor_digest"] != digest(auditor):
         raise ProofBindingError(
             "Kernel used a different Auditor report", code=IDENTITY_MISMATCH
         )

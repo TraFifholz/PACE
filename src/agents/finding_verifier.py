@@ -10,6 +10,7 @@ from pace.artifacts.results import FINDINGS_CATALOG_REF
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material
 from pace.contracts.verification.decision import validate_publication
 from pace.runtime.prompts import (
+    standard_research,
     standard_workflow,
     render_prompt_template,
 )
@@ -169,6 +170,13 @@ def _verify_compact(
             "This decision covers the addendum only; a complete replacement goes through Auditor and Kernel. "
             + (f"UPDATE {update_ref} only if the addendum with its cited base covers that entire finding."
                if update_ref else "Publish this addendum with CREATE or NONE.")
+        )
+    if publication and standard_research(workdir):
+        task += (
+            "\nDecide mathematical reuse independently of catalogue placement. When an original "
+            "establishes a reusable lemma or increment with its cited checked premises, authorize "
+            "that precise statement even if publication is NONE. An application to another scope "
+            "still needs its own judgment."
         )
     if checked_statement:
         task += (
