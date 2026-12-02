@@ -421,6 +421,10 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         "--max-seconds", type=int, default=None, help="research wall-time soft budget"
     )
     parser.add_argument(
+        "--rci-exploration-seconds", type=int,
+        help="optional time allowance for the initial conjecture exploration of each new standard research question",
+    )
+    parser.add_argument(
         "--max-rounds",
         type=int,
         default=None,
@@ -480,6 +484,7 @@ def make_config(
         mode=getattr(args, "mode", None),
         max_calls=getattr(args, "max_calls", None),
         max_seconds=getattr(args, "max_seconds", None),
+        rci_exploration_seconds=getattr(args, "rci_exploration_seconds", None),
         max_rounds=getattr(args, "max_rounds", None),
         profile=bool(args.profile),
         provider=args.provider,

@@ -484,6 +484,14 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
     sources = []
     if result["agent_id"] == "prover":
         return _candidate_progress(root, result_ref, context, route, original, applications, unresolved)
+    if result["agent_id"] == "rci" and result.get("reason_code") == "RCI_EXPLORATION_BUDGET_EXHAUSTED":
+        # The time allowance changes scheduling only. The handoff links any
+        # completed lead; an unsubmitted draft cannot fulfill a commissioned use.
+        return _save_direct_progress(
+            root, result_ref, context, original, "MANUSCRIPT_DELIVERED",
+            "The initial exploration reached its time allowance. The Director can resume from any saved "
+            "research note with a concrete next step. Mathematical review is still open.", [], result["published_refs"],
+        )
     if unresolved:
         return None
     if result["agent_id"] == "rci" and result.get("reason_code") == "independent_review":

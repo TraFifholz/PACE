@@ -25,7 +25,7 @@ from pace.artifacts.workspace import (
     is_rci_critic_material,
     work_ref,
 )
-from pace.runtime.prompts import standard_research, standard_workflow
+from pace.runtime.prompts import scoped_finding_review, standard_research, standard_workflow
 from pace.runtime.semantic import SemanticInterfaceFailure, StructuredSemanticResult
 
 logger = logging.getLogger(__name__)
@@ -783,6 +783,14 @@ def _check_application_group(
         if compact:
             request["compact_review"] = True
             request["archive_refs"] = _publication_archive(root) if publication else []
+            if scoped_finding_review(root):
+                for item, app in zip(request["applications"], pending, strict=True):
+                    order = str(Path(app["result_ref"]).parent / "assignment/task.json")
+                    if app.get("work_order_digest") and digest(
+                        read_json(root, order).get("prompt_brief")
+                    ) != app["work_order_digest"]:
+                        raise ValueError("application work order differs from its committed use")
+                    item["work_order"] = binding(root, order, kind="DIRECTOR_WORK_ORDER")
         refs = [*(finding["refs"] if publication else ()), *siblings]
         if compact and publication:
             request["publication_inputs"] = list(
@@ -856,13 +864,9 @@ def _check_application_group(
             and "/state/" not in r
         ]
         _write_json_atomic(root / request_ref, request)
-    bindings = list(
-        {
-            digest(row): row
-            for item in request["applications"]
-            for row in (*item["bindings"], *item.get("premise_evidence", ()))
-        }.values()
-    )
+    bindings = [row for item in request["applications"]
+                for row in (*item["bindings"], *item.get("premise_evidence", ()))]
+    bindings.extend(item["work_order"] for item in request["applications"] if "work_order" in item)
     bindings.extend(request.get("manuscript_bindings", []))
     # Keep the signed scope request intact on resume. Its receipt binds any
     # newly available shared evidence separately from scope-specific premises.
@@ -874,6 +878,7 @@ def _check_application_group(
             request["checked_premises"] = {**request.get("checked_premises", {}), **checked_siblings}
     if request.get("prior_review"):
         bindings.append(request["prior_review"])
+    bindings = list({digest(row): row for row in bindings}.values())
     for row in bindings:
         check_binding(root, row)
     verification_ref = request["verification_ref"]
@@ -919,7 +924,8 @@ def _check_application_group(
             dict.fromkeys(
                 [
                     *(() if request.get("compact_review") else (request_ref,)),
-                    *(r["ref"] for r in bindings if r != request.get("prior_review")),
+                    *(r["ref"] for r in bindings
+                      if r != request.get("prior_review") and r.get("kind") != "DIRECTOR_WORK_ORDER"),
                     *request.get("manuscript_inputs", []),
                 ]
             )

@@ -1,3 +1,7 @@
 # Calling RCI
 
-Dispatch when advancing the main goal requires a new mechanism. Specify the missing inference and what the attempt could decide. Continue the saved research_problem_ref when the question is unchanged; reopen an unsuccessful mechanism only with a materially different test. Supply direct originals. A known derivation belongs with Research. A submitted RCI manuscript goes directly to independent review; an unresolved mechanism can go to Critic for repair or a route decision.
+Use RCI when the next proof step needs a new mechanism. Commission the first calculation, construction or obstruction whose outcome would change your choice of route. In prompt_brief state the choice, the assumptions that matter and what evidence would settle it. Point to the relevant formula, theorem or failed step in the direct originals. Include any cases that could invalidate this test.
+
+When the outcome gives Research an executable derivation, let Research complete the connected proof obligations in one assignment. When RCI already has a checkable local argument, send its original to independent review. Use the resulting checked premise for later applications within its scope.
+
+For another mechanism on the same question use CONTINUE with CONTINUE_PROBLEM, preserve the saved research_problem_ref and cite the earlier attempt. Reopen a search with the new evidence or the materially different test that could change its outcome.

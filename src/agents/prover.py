@@ -11,7 +11,7 @@ from pace.agents.prompt_composer import (
     delivery_instruction,
     specialist_instructions,
 )
-from pace.runtime.prompts import render_prompt_template, standard_research
+from pace.runtime.prompts import render_prompt_template, scoped_finding_review, standard_research
 
 
 def build_instructions(
@@ -65,6 +65,12 @@ def compose_dependency_task(**kwargs: Any) -> tuple[str, str]:
 
     lean = standard_research(kwargs["workdir"])
     ref, entries = write_dependency_manifest(**kwargs, pin_versions=lean)
+    if entries and scoped_finding_review(kwargs["workdir"]):
+        return ref, (
+            f"The Host's versioned dependency index is `{ref}`. An application entry covers only "
+            "the named obligation with its recorded premises. Use the original and the checked scope, "
+            "cite the relevant section, and prove any new connection."
+        )
     if lean:
         return ref, (f"Selected checked dependencies and their versioned receipts: `{ref}`."
                      if entries else "No checked finding dependency was selected.")

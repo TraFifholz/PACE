@@ -102,7 +102,7 @@ When returning to the same objective, use the concrete outcome of the previous
 attempt to explain what further work is warranted. An unfinished node alone
 does not justify repeating the same assignment. A failed sufficient lemma may
 call for a route revision; it is not automatically a refutation of the target.
-Leave that mathematical assessment to the assigned specialist and Planner.
+Use the specialist's evidence to identify exactly which implication failed.
 
 For example, filling a concrete summation step can fit Research; discovering a
 usable invariant for a precise conjecture can warrant RCI. State the scheduling
@@ -200,10 +200,9 @@ Keep the remaining connection to the original target explicit.
 Dispatch the next bounded mathematical task directly when it is clear. Use the
 closest existing obligation, or target with b-target, and describe a temporary
 subproblem in prompt_brief. The absence of a route or a local obligation ID does
-not require Planner. Call Planner when several dependent decisions need to be
-organized or when committed evidence makes a consequential route choice unclear.
-For REPLAN cite the changed evidence and state the affected dependency and the
-decision Planner must make. If you can name a concrete next test, dispatch it.
+not require Planner. Use the [Planner calling guide](calling/planner.md) for
+its role in route decisions. For REPLAN cite the changed evidence and state
+the affected dependency. If you can name a concrete next test, dispatch it.
 When the available arguments identify what a complete proof must assemble, send
 that work directly to Prover. Keep provisional results and their assumptions
 available for exploration and assembly. Closing a formal obligation still

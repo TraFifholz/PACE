@@ -39,6 +39,7 @@ from pace.runtime.chat_http import (
 from pace.runtime.sources import fetch_source, read_source, search_source
 
 from .llm import (
+    CALL_BUDGET_EXHAUSTED,
     RETRY_NON_TRANSIENT,
     RETRY_TRANSIENT,
     CodexLLM,
@@ -852,7 +853,10 @@ class ChatCompletionsLLM(CodexLLM):
         )
         protection.arm()
         requests = 0
-        deadline = started + self.timeout_seconds if self.timeout_seconds else None
+        allowance = ledger_context.get("call_budget_seconds")
+        budget_limited = allowance is not None and (not self.timeout_seconds or allowance <= self.timeout_seconds)
+        timeout = allowance if budget_limited else self.timeout_seconds or None
+        deadline = started + timeout if timeout is not None else None
         token = _request_context.set(
             {
                 "root": root,
@@ -993,23 +997,21 @@ class ChatCompletionsLLM(CodexLLM):
                 _write_json_atomic(
                     directory / "provider_error.json", exc.provider_error
                 )
+            provider_error = exc.provider_error if isinstance(exc, _RequestFailure) else {}
+            budget_expired = budget_limited and (
+                isinstance(exc, RoleDeadline) or provider_error.get("failure_stage") == "role_deadline"
+            )
+            transient = isinstance(exc, TimeoutError) or provider_error.get("transient", False)
             result = TransportFailure(
                 invocation_id=invocation,
                 call_name=call_name,
-                error_code="CHAT_API_ERROR",
-                retry_class=(
-                    RETRY_TRANSIENT
-                    if isinstance(exc, TimeoutError)
-                    or (
-                        isinstance(exc, _RequestFailure)
-                        and exc.provider_error.get("transient")
-                    )
-                    else RETRY_NON_TRANSIENT
-                ),
+                error_code=CALL_BUDGET_EXHAUSTED if budget_expired else "CHAT_API_ERROR",
+                retry_class=RETRY_TRANSIENT if transient and not budget_expired else RETRY_NON_TRANSIENT,
                 retryable=False,
                 exit_code=None,
                 terminal_event_type="chat.failed",
                 attempt_count=1,
+                timed_out=budget_expired,
                 diagnostics=({"message": error},),
                 artifact_dir=directory,
             )

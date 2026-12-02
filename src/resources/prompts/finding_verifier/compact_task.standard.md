@@ -7,7 +7,7 @@ Submitted manuscript: `{{draft_ref}}`
 
 For a first review, check the precise claim, assumptions and load-bearing new
 inferences. Reuse independently checked dependencies within their established
-scope. Use the checked statement and conditions for a cited result. Reopen its proof only when a specific discrepancy affects this judgment. Give each shared premise once and explain only the distinct bridge for each application. Follow a specific definition or derivation when a doubt affects the
+scope. If a summary omits a needed condition, inspect the receipt's checked statement and its supporting passage before using that premise. Give each shared premise once and explain the distinct bridge for each application. Follow a specific definition or derivation when a doubt affects the
 verdict. Check an application's own assumptions, quantifiers and connecting
 step independently of all other entries. A valid theorem may have an invalid
 use. A change of model, weakened hypothesis or broader quantifier requires its

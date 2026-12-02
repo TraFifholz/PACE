@@ -5,7 +5,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from pace.artifacts.results import cited_manuscripts
-from pace.artifacts.workspace import _write_json_atomic, is_rci_critic_material
+from pace.artifacts.workspace import _write_json_atomic, is_rci_critic_material, work_ref
 from pace.runtime.prompts import standard_workflow, render_prompt_template
 
 from .phase_runner import BudgetedPhaseRunner, RciBudgetExhausted, RciPhaseError
@@ -69,6 +69,12 @@ class RciPipeline:
                     cited = [ref for ref in cited if ref in frozen]
                 inputs["EVIDENCE"] = list(dict.fromkeys((*inputs["EVIDENCE"], *cited)))
             task = render_prompt_template(f"rci/{phase_name}/task.md", workdir=root)
+            phase_options = {}
+            if compact and ordinal == 1 and research_operation == "NEW_PROBLEM":
+                policy_path = root / work_ref(root, "state/research_execution_policy.json")
+                policy = json.loads(policy_path.read_text()) if policy_path.is_file() else {}
+                if policy.get("mode") == "research" and policy.get("rci_exploration_seconds"):
+                    phase_options["exploration_seconds"] = policy["rci_exploration_seconds"]
             reviewed_step = followup if phase in AUTHORS else None
             if phase in AUTHORS and not reviewed_step:
                 task += f"\n\nAssigned research objective: {task_brief}"
@@ -96,6 +102,7 @@ class RciPipeline:
                 round_index=round_index,
                 allowed_actions=actions,
                 routing_context=routing,
+                **phase_options,
             )
             published.extend(result.artifact_refs)
             payload = result.payload
@@ -320,6 +327,9 @@ class RciPipeline:
                     evidence.append(probe["review_ref"])
         except RciBudgetExhausted as exc:
             reason = str(exc)
+            if exc.lead_ref:
+                evidence.append(exc.lead_ref)
+                published.append(exc.lead_ref)
         except RciPhaseError as exc:
             reason = exc.reason_code or "rci_interface_failed"
             if reason not in {"required_input_missing", "required_input_file_missing"}:

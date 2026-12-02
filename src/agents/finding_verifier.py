@@ -10,6 +10,7 @@ from pace.artifacts.results import FINDINGS_CATALOG_REF
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material
 from pace.contracts.verification.decision import validate_publication
 from pace.runtime.prompts import (
+    scoped_finding_review,
     standard_research,
     standard_workflow,
     render_prompt_template,
@@ -109,6 +110,59 @@ def verify_finding(
     )
 
 
+def _source_citations(workdir, draft_ref, refs):
+    """Locate linked Survey sources in the manuscript the verifier is judging."""
+    from pace.artifacts.results import relocate_links
+
+    sources = {workdir / ref: ref for ref in refs if "sources" in Path(ref).parts}
+    if not sources:
+        return {}
+    draft = workdir / draft_ref
+    locations = {}
+    for number, line in enumerate(draft.read_text(encoding="utf-8").splitlines(), 1):
+        if "](" not in line and "]:" not in line:
+            continue
+
+        def locate(path):
+            if path in sources:
+                locations.setdefault(sources[path], set()).add(number)
+            return path, ""
+
+        relocate_links(line, draft, draft, resolve=locate)
+    return locations
+
+
+def _application_reading_guide(root, draft_ref, numbered):
+    """Expose the assigned inference without exposing other tasks or Critic material."""
+    from pace.contracts.research.memory import read_json
+
+    orders = {}
+    for number, item in numbered.items():
+        if order := item.get("work_order"):
+            orders.setdefault(order["ref"], []).append(str(number))
+    lines = []
+    for ref, numbers in orders.items():
+        if brief := read_json(root, ref).get("prompt_brief"):
+            lines.append(f"Director's work order for application(s) {', '.join(numbers)} (navigation): {brief}")
+    if any(not any(row.get("locator") for row in item["bindings"]) for item in numbered.values()):
+        # A target-only DAG node has no section locator. Use actual headings
+        # as navigation; none of them limits the first independent review.
+        sections = []
+        fence = ""
+        for number, line in enumerate((root / draft_ref).read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if fence:
+                if stripped.rstrip().startswith(fence) and not stripped.rstrip().strip(fence[0]):
+                    fence = ""
+            elif stripped.startswith(("```", "~~~")):
+                fence = stripped[:len(stripped) - len(stripped.lstrip(stripped[0]))]
+            elif line.startswith("## "):
+                sections.append(f"L{number} {line[3:].strip()}")
+        if sections:
+            lines.append("Sections in the submitted original: " + " | ".join(sections))
+    return "\n".join(lines)
+
+
 def _verify_compact(
     *,
     llm,
@@ -124,6 +178,8 @@ def _verify_compact(
 ):
     items = (request or {}).get("applications", [])
     numbered = dict(enumerate(items, 1))
+    scoped = scoped_finding_review(workdir)
+    declared_refs = tuple(refs)
     publication = request is None or request["publication_requested"]
     checked_statement = (request or {}).get("checked_statement", "")
     application_view = [
@@ -185,6 +241,12 @@ def _verify_compact(
             "Open other manuscript sections if a specific issue requires it.\n"
             f"Prior checked statement: {checked_statement}"
         )
+        if scoped and request.get("prior_review"):
+            prior_ref = request["prior_review"]["ref"]
+            archive_refs = tuple(dict.fromkeys((*archive_refs, prior_ref)))
+            task += f"\nOriginal receipt for its exact conditions (on demand): `{prior_ref}`."
+    if scoped and publication:
+        task += "\n" + render_prompt_template("kernel/publication.md", workdir=workdir)
     if publication and archive_refs:
         task += (
             "\nFor publication, read the current findings catalogue to compare this manuscript "
@@ -208,6 +270,39 @@ def _verify_compact(
         )
         for source, (receipt, summary) in checked.items():
             task += f"\n- `{source}` (review `{receipt}`): {summary}"
+    if standard_research(workdir):
+        citations = _source_citations(Path(workdir).resolve(), draft_ref, refs)
+        if citations:
+            explicit = {ref for item in items for ref in item["premise_refs"]}
+            explicit.update(row["ref"] for item in items for row in item["bindings"] if row.get("locator"))
+            background = citations.keys() - explicit
+            refs = tuple(ref for ref in refs if ref not in background)
+            archive_refs = tuple(dict.fromkeys((*archive_refs, *sorted(background))))
+            task += ("\nSource passages (line numbers in the submitted manuscript). "
+                     "Use each citation to locate the theorem or derivation in the referenced original. "
+                     "Check the assumptions and every unverified step used in the claim; expand the "
+                     "reading when the cited passage is insufficient. Alternate editions are available "
+                     "for resolving discrepancies.")
+            for ref, lines in citations.items():
+                task += f"\n- `{ref}` cited at lines {', '.join(map(str, sorted(lines)))}"
+    if scoped and numbered:
+        guide = _application_reading_guide(workdir, draft_ref, numbered)
+        if guide:
+            task += "\n" + guide
+        if not publication:
+            # The argument, obligation and its unchecked premises lead the review.
+            # Other cited originals stay available for filling in missing evidence.
+            direct = {row["ref"] for item in items for row in item["bindings"]}
+            archive_refs = tuple(dict.fromkeys((*archive_refs, *(ref for ref in refs if ref not in direct))))
+            refs = tuple(ref for ref in refs if ref in direct)
+    catalogue = (
+        f"`{FINDINGS_CATALOG_REF}` and its linked current findings, original sources and reviews."
+        if FINDINGS_CATALOG_REF in archive_refs else ""
+    )
+    lookup = []
+    if scoped:
+        optional = set(archive_refs).difference(refs, (draft_ref,))
+        lookup = [f"- `{ref}`" for ref in dict.fromkeys(declared_refs) if ref in optional]
     prompt = render_role_task(
         "finding_verifier/compact_task.md",
         workdir=workdir,
@@ -215,17 +310,21 @@ def _verify_compact(
         target_contract_id=target_id,
         task=task,
         input_files="\n".join(f"- `{ref}`" for ref in refs if ref != draft_ref),
-        archive_files=(
-            f"`{FINDINGS_CATALOG_REF}` and its linked current findings, original sources and reviews."
-            if FINDINGS_CATALOG_REF in archive_refs
-            else ""
-        ),
+        archive_files="\n".join(filter(None, (catalogue, *lookup))),
         applications=json.dumps(application_view, ensure_ascii=False),
     )
     schema = _finding_receipt_schema()
     schema["properties"]["summary"] = {"type": "string"}
+    if scoped:
+        schema["description"] = "The declared fields are the entire local review. Put the mathematical judgment in summary."
+        schema["properties"]["summary"]["description"] = (
+            "Exact checked claim, necessary conditions and proof passage, or the first decisive gap and its location."
+        )
     schema["required"].append("summary")
-    if host_publication:
+    if scoped and host_publication:
+        del schema["properties"]["publication"]
+        del schema["properties"]["reuse_authorized"]
+    elif host_publication:
         schema["properties"]["publication"]["properties"]["action"]["enum"] = ["NONE"]
     else:
         schema["required"].append("publication")
@@ -246,10 +345,15 @@ def _verify_compact(
         schema["properties"]["application_checks"].update(
             minItems=len(numbered), maxItems=len(numbered)
         )
+        if scoped:
+            # Accept older receipts with explanatory or Host-owned columns.
+            # normalize() binds only the number, status and reason to the request.
+            schema["properties"]["application_checks"]["items"]["additionalProperties"] = True
         schema["required"].append("application_checks")
 
     def normalize_receipt(payload):
-        payload = _normalize_finding_publication(payload)
+        if not (scoped and host_publication):
+            payload = _normalize_finding_publication(payload)
         if not numbered and "application_checks" in payload:
             # A standalone review has no scope to which these rows can bind.
             return {key: value for key, value in payload.items() if key != "application_checks"}
@@ -262,7 +366,7 @@ def _verify_compact(
             else payload
         )
         checks = payload.get("application_checks", [])
-        publication_decision = payload.get("publication", {})
+        publication_decision = _as_dict(payload.get("publication"))
         if (addendum and publication_decision.get("action") == "UPDATE"
                 and (not update_ref or publication_decision.get("finding_ref") != update_ref)):
             errors.append({"reason_code": "addendum_cannot_replace_base", "json_pointer": "/publication",
@@ -291,7 +395,8 @@ def _verify_compact(
             )
         if (
             not publication
-            and payload.get("publication", {"action": "NONE"}).get("action") != "NONE"
+            and "publication" in payload
+            and publication_decision.get("action") != "NONE"
         ):
             errors.append(
                 {
@@ -302,8 +407,15 @@ def _verify_compact(
         return errors
 
     def normalize(payload):
+        if scoped:
+            # Keep mathematical details from older-shaped receipts readable.
+            # Paths and version bindings come exclusively from the Host.
+            payload = {key: value for key, value in payload.items()
+                       if key not in {"draft_ref", "target_contract_id", "source_binding", "publication_eligible"}}
         if host_publication:
             payload = {**payload, "publication": {"action": "NONE"}}
+            if scoped:
+                payload.pop("reuse_authorized", None)
         if not numbered:
             return payload
         checks = []
@@ -496,15 +608,21 @@ def build_instructions(
 ) -> str:
     from pace.agents.prompt_composer import compose_instructions
 
+    refs = (
+        "finding_verifier/role.md",
+        "shared/findings_identity.md",
+        "kernel/publication.md",
+    )
+    if scoped_finding_review(workdir):
+        refs = ("finding_verifier/scoped_review.md",)
+    increment_ref = "finding_verifier/local_increment.md"
+    if standard_research(workdir) and (resources / increment_ref).is_file():
+        refs += (increment_ref,)
     return compose_instructions(
         workdir=workdir,
         role="FINDING_VERIFIER",
         resources=resources,
-        refs=(
-            "finding_verifier/role.md",
-            "shared/findings_identity.md",
-            "kernel/publication.md",
-        ),
+        refs=refs,
     )
 
 

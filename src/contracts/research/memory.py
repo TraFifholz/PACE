@@ -416,6 +416,10 @@ def application_review_bindings(app: dict) -> list[dict]:
     return list({digest(row): row for row in bindings}.values())
 
 
+class ContextOnlyOriginal(ValueError):
+    """A committed mathematical original can be read but has no standalone reuse grant."""
+
+
 def strengthening_base(root: Path, source: str) -> dict:
     """Bind the exact independent judgment whose assumptions an addendum may use."""
     from pace.artifacts.results import FINDINGS_STATE_REF, committed_finding_refs
@@ -437,29 +441,46 @@ def strengthening_base(root: Path, source: str) -> dict:
     state_ref = work_ref(root, "state/director_state.json")
     state = read_json(root, state_ref) if (root / state_ref).is_file() else {}
     if source in state.get("accepted_candidate_refs", ()):
-        verified = resolve_verification_binding(
-            root, verification_binding_ref=str(Path(owner).parent / "verification/verification_binding.json"),
-            proof_ref=source, target_contract_id=target["contract_id"],
-        )
+        try:
+            verified = resolve_verification_binding(
+                root, verification_binding_ref=str(Path(owner).parent / "verification/verification_binding.json"),
+                proof_ref=source, target_contract_id=target["contract_id"],
+            )
+        except (ValueError, KeyError, OSError) as exc:
+            raise RuntimeError(f"cannot authenticate the accepted candidate {source}: {exc}") from exc
         if verified["status"] != "PASS":
             raise ValueError("the base candidate has no independent PASS")
         receipt = verified["binding"]["kernel_ref"]
         summary = verified["kernel"]["summary"]
-    elif (root / receipt).is_file():
-        if source not in committed_finding_refs(root, owner):
+    else:
+        nominated = source in committed_finding_refs(root, owner)
+        has_receipt = (root / receipt).is_file()
+        if not nominated or not has_receipt:
             # A later handoff can nominate an earlier original for publication.
             catalogue = root / FINDINGS_STATE_REF
             published = read_json(root, FINDINGS_STATE_REF)["publications"] if catalogue.is_file() else ()
-            if not any(row["source_ref"] == source and row["verification_ref"] == receipt for row in published):
-                raise ValueError("the base has no committed nomination or checked publication")
-        record = read_json(root, receipt)
-        check_finding_record(root, source, target["contract_id"], record)
+            reviewed = any(
+                row["source_ref"] == source and row["verification_ref"] == receipt for row in published
+            )
+            if not has_receipt and not reviewed:
+                result = read_json(root, owner)
+                if nominated or (result["status"] == "SUCCEEDED" and result["agent_id"] in {"research", "rci"}
+                                 and source in (result["deliverable_ref"], *result.get("manuscript_refs", ()))):
+                    raise ContextOnlyOriginal("the committed original is an ordinary input without standalone reuse")
+            nominated = nominated or reviewed
+        if not nominated:
+            raise ValueError("the base has no committed nomination or checked publication")
+        try:
+            record = read_json(root, receipt)
+            check_finding_record(root, source, target["contract_id"], record)
+        except (ValueError, KeyError, OSError) as exc:
+            raise RuntimeError(f"cannot authenticate the nominated original {source}: {exc}") from exc
         verdict = record["verdict"]
-        if verdict["stage_status"] != "PASS" or verdict.get("reuse_authorized") is not True:
+        if verdict["stage_status"] != "PASS":
             raise ValueError("the base finding has no independent reusable PASS")
+        if verdict.get("reuse_authorized") is not True:
+            raise ContextOnlyOriginal("the checked original has no standalone reuse authorization")
         summary = verdict.get("summary") or "Consult the receipt for the exact checked conditions."
-    else:
-        raise ValueError("select an independently checked base original, or dispatch ordinary Research")
     return {"source": original, "receipt": binding(root, receipt), "summary": summary}
 
 
@@ -554,6 +575,12 @@ def load_application_review(root: Path, app: dict) -> dict | None:
         check_binding(root, record["review_binding"])
     for row in (*request["manuscript_bindings"], *item.get("premise_evidence", ())):
         check_binding(root, row)
+    if "work_order" in item:
+        check_binding(root, item["work_order"])
+        if app.get("work_order_digest") and digest(
+            read_json(root, item["work_order"]["ref"]).get("prompt_brief")
+        ) != app["work_order_digest"]:
+            raise ValueError("application review belongs to a different work order")
     for row in record["dependency_bindings"]:
         if row.get("kind") == "SHARED_MANUSCRIPT_PREMISE":
             check_binding(root, row)
@@ -599,6 +626,7 @@ def application_review_identity(app: dict) -> str:
             "argument": app["argument"],
             "obligation_id": app["obligation_id"],
             "obligation_version": app["obligation_version"],
+            **({"work_order_digest": app["work_order_digest"]} if "work_order_digest" in app else {}),
             "evidence": sorted(
                 {digest(row) for row in application_review_bindings(app)}
             ),

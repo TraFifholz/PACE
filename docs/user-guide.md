@@ -183,10 +183,15 @@ without creating another result number. After three mathematical attempts withou
 Director considers the missing bridge. Local results reset the counter for the
 specific subproblem. A checked use for the target or one of its declared
 requirements, or an evidence-backed revision of a required dependency, resets
-the target counter. Missing-input attempts do not count. Planner receives the
-same assessment frozen at dispatch and identifies the next inference needed
-for the original question. A standard Planner work order identifies that gap,
-its direct premises and the next task. Stopping criteria are optional.
+the target counter. Missing-input attempts do not count. In standard research,
+Director uses this assessment to choose what to prove
+next and dispatches a known derivation to Research or a new mechanism to RCI.
+When dependencies between routes are unclear or new evidence changes the choice,
+Planner receives the same assessment and the current proof DAG. It expands the
+affected dependencies and returns the open obligations and their prerequisites.
+Director chooses which to pursue. Evidence already incorporated in the DAG
+supports the next proof task without another planning pass. Stopping criteria
+are optional.
 
 For `standard`, an auxiliary lemma can be used provisionally in the next
 proof. The Host queues applications for open target requirements,

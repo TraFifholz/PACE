@@ -1,5 +1,5 @@
 - `framer`: frame an open request into bounded work items
-- `planner`: own the canonical route and its dependencies
+- `planner`: develop the proof route and record dependencies among its obligations
 - `survey`: acquire sources and report source gaps
 - `rci`: deeply explore conjectures and mechanisms with a slower multi-stage investigation
 - `research`: carry out lightweight local mathematical research

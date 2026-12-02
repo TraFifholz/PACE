@@ -376,7 +376,34 @@ def run_global_director(
         fatal_scope="CALL",
         retain_schema_rejected_payload=True,
     )
-    normalizer = _normalize_parallel_purpose if memory_enabled else None
+    def normalize_task(task):
+        if not standard or task.get("action") != "DISPATCH" or task.get("next_step_kind") != "STRENGTHEN":
+            return task
+        inputs = task.get("input_refs", [])
+        changes = task.get("change_refs", [])
+        if (task.get("agent_id") == "rci" and task.get("research_operation") == "CONTINUE_PROBLEM"
+                and task.get("research_problem_ref") in inputs and changes and set(changes) <= set(inputs)):
+            return {**task, "next_step_kind": "CONTINUE"}
+        if task.get("agent_id") == "research" and len(changes) == 1:
+            from pace.contracts.research.memory import ContextOnlyOriginal, strengthening_base
+
+            try:
+                strengthening_base(Path(workdir), changes[0])
+            except ContextOnlyOriginal:
+                return {**task, "next_step_kind": "CONTINUE", "change_refs": [],
+                        "input_refs": list(dict.fromkeys([*inputs, *changes]))}
+            except (ValueError, KeyError, OSError):
+                # The reference validator reports the original fault with its field.
+                pass
+        return task
+
+    def normalize(payload):
+        payload = normalize_task(_normalize_parallel_purpose(payload))
+        if payload.get("parallel_tasks"):
+            payload = {**payload, "parallel_tasks": [normalize_task(t) for t in payload["parallel_tasks"]]}
+        return payload
+
+    normalizer = normalize if memory_enabled else None
     call_name = str(call_name or GLOBAL_DIRECTOR_ROLE)
     result = None
     if on_accept is not None and metadata.get("task_id"):

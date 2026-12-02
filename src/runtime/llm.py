@@ -40,7 +40,7 @@ from pace.runtime.codex_config import (
     isolated_codex_environment,
     retry_codex_args,
 )
-from pace.runtime.json_values import load_model_json, unwrap_json_response
+from pace.runtime.json_values import decode_structured_fields, load_model_json, unwrap_json_response
 from pace.runtime.processes import run_owned_process
 from pace.runtime.schema import validate_json_instance
 
@@ -49,6 +49,7 @@ RETRY_CONFIGURATION = "NON_RETRYABLE_CONFIGURATION"
 RETRY_TRANSIENT = "TRANSIENT_EXECUTION"
 RETRY_NON_TRANSIENT = "NON_RETRYABLE_TRANSPORT"
 RETRY_MODEL_REPRESENTATION = "MODEL_REPRESENTATION"
+CALL_BUDGET_EXHAUSTED = "call_budget_exhausted"
 MAX_TRANSPORT_RETRIES = 2
 RETRY_BACKOFF_BASE_SECONDS = 5.0
 RETRY_BACKOFF_MAX_SECONDS = 60.0
@@ -353,6 +354,8 @@ class CodexLLM:
             isinstance(result, TransportFailure)
             and result.retry_class != RETRY_MODEL_REPRESENTATION
             and result.error_code != "interrupted"
+            and not (result.error_code == CALL_BUDGET_EXHAUSTED and result.timed_out
+                     and ledger_context.get("call_budget_seconds") is not None)
         ):
             record_model_failure(
                 workdir,
@@ -457,6 +460,8 @@ class CodexLLM:
         )
         effective_max_retries = _retry_count_from_env(self.max_retries)
         timeout = _timeout_from_env(self.timeout_seconds)
+        allowance = ledger_context.get("call_budget_seconds")
+        deadline = time.monotonic() + allowance if allowance is not None else None
         for attempt in range(1, effective_max_retries + 2):
             attempt_dir = attempt_directory(resolved, record_ref, attempt)
             response_file = attempt_dir / "response.txt"
@@ -512,6 +517,7 @@ class CodexLLM:
                 attempt_index=attempt,
                 artifact_dir=attempt_dir,
             )
+            budget_limited = False
             try:
                 protection.check(attempt_dir)
                 protection.arm()
@@ -541,6 +547,10 @@ class CodexLLM:
                             with isolated_codex_environment(
                                 environment, Path(config_home)
                             ) as isolated_env:
+                                remaining = None if deadline is None else deadline - time.monotonic()
+                                budget_limited = remaining is not None and (timeout is None or remaining <= timeout)
+                                if budget_limited and remaining <= 0:
+                                    raise subprocess.TimeoutExpired(cmd, 0)
                                 process = _run_cli_process(
                                     cmd,
                                     cwd=resolved,
@@ -548,7 +558,7 @@ class CodexLLM:
                                     input=instruction,
                                     stdout=stdout,
                                     stderr=stderr,
-                                    timeout=timeout,
+                                    timeout=remaining if budget_limited else timeout,
                                 )
                     except (KeyboardInterrupt, SystemExit):
                         was_cancelled = True
@@ -607,6 +617,8 @@ class CodexLLM:
                     if modified
                     else "cli_not_found"
                     if missing
+                    else CALL_BUDGET_EXHAUSTED
+                    if timed_out and budget_limited
                     else "timeout"
                     if timed_out
                     else "process_io_error",
@@ -654,6 +666,7 @@ class CodexLLM:
                     timeline=timeline,
                     current_output_text=response,
                     current_output_source=response_source,
+                    normalize_fields=ledger_context.get("normalize_fields", False),
                     output_schema=output_schema,
                     invocation_id=invocation_id,
                     call_name=call_name,
@@ -752,7 +765,10 @@ class CodexLLM:
                         "\nPartial, unverified drafts from the preceding attempt:\n"
                         + "\n".join(archived)
                     )
-                time.sleep(_retry_delay_seconds(attempt))
+                delay = _retry_delay_seconds(attempt)
+                if deadline is not None:
+                    delay = min(delay, max(0, deadline - time.monotonic()))
+                time.sleep(delay)
                 continue
             return result
         raise AssertionError("transport retry loop terminated without a result")
@@ -798,8 +814,14 @@ def recover_pending_completion(
                 "parent_call_id",
             )
         }
+        # A Host validator can be repaired while the original model receipt and
+        # all its evidence stay bound. Replay it through the current validator.
+        saved_validation_error = record.get("status") == "INTERFACE_FAILED" and any(
+            row.get("reason_code") == "HOST_VALIDATION_FAILED"
+            for row in record.get("error", {}).get("diagnostics", ())
+        )
         if (
-            record.get("status") != "STARTED"
+            (record.get("status") != "STARTED" and not saved_validation_error)
             or any(record.get(key, "") != value for key, value in expected.items())
             or record.get("input_refs") != list(dict.fromkeys(input_refs))
             or record.get("archive_refs", [])
@@ -837,6 +859,8 @@ def recover_pending_completion(
             protected.add(original.relative_to(root).as_posix())
         if not protected.issuperset((*input_refs, record["prompt_ref"])):
             return None
+        if saved_validation_error and not protected.issuperset(record.get("archive_refs", ())):
+            return None
         started = next(
             (
                 e
@@ -870,6 +894,7 @@ def recover_pending_completion(
             timeline=timeline,
             current_output_text=output,
             current_output_source="stdout.jsonl:agent_message",
+            normalize_fields=meta.get("normalize_fields", False),
             output_schema=output_schema,
             invocation_id=started["invocation_id"],
             call_name=call_name,
@@ -878,6 +903,12 @@ def recover_pending_completion(
         )
         if not isinstance(result, TransportSuccess):
             return None
+        if saved_validation_error:
+            if not response.is_file() or record.get("response_ref") != response.relative_to(root).as_posix():
+                return None
+            append_event(root, "HOST_VALIDATION_REPLAYED", call_id=record["call_id"],
+                         role=role, stage=call_name, call_ref=ref, invocation_id=result.invocation_id)
+            return record["call_id"], ref, result
         import hashlib
 
         result = replace(
@@ -1149,6 +1180,7 @@ def decide_transport_outcome(
     call_name: str,
     attempt_count: int,
     artifact_dir: Path,
+    normalize_fields: bool = False,
 ) -> TransportResult:
     warnings = (
         tuple(_warning_from_event(event) for event in timeline.recoverable_error_events)
@@ -1276,12 +1308,18 @@ def decide_transport_outcome(
             ]
             error_code = "output_json_invalid"
         else:
+            pointers = []
+            if normalize_fields:
+                parsed, pointers = decode_structured_fields(parsed, output_schema)
             schema_errors = validate_json_instance(parsed, output_schema)
             error_code = "output_instance_schema_invalid"
-            if not schema_errors and escape_positions:
+            if not schema_errors and (escape_positions or pointers):
                 output = json.dumps(parsed, ensure_ascii=False)
                 normalized = artifact_dir / "response.normalized.json"
                 _write_text_atomic(normalized, output + "\n")
+                if pointers:
+                    terminal_authority["decoded_json_fields"] = pointers
+            if not schema_errors and escape_positions:
                 terminal_authority["json_string_escape_normalization"] = {
                     "kind": "UNSUPPORTED_ESCAPE_TO_LITERAL_BACKSLASH",
                     "offset_basis": "trimmed_unfenced_json_text",
@@ -1292,16 +1330,14 @@ def decide_transport_outcome(
                 }
         schema_valid = not schema_errors
         if schema_errors:
+            # A completed JSON receipt with invalid fields belongs to its role.
+            tool_failure = tool_host_unavailable and error_code == "output_json_invalid"
             return TransportFailure(
                 invocation_id=invocation_id,
                 call_name=call_name,
-                error_code="tool_host_negotiation_timeout"
-                if tool_host_unavailable
-                else error_code,
-                retry_class=RETRY_TRANSIENT
-                if tool_host_unavailable
-                else RETRY_MODEL_REPRESENTATION,
-                retryable=tool_host_unavailable,
+                error_code="tool_host_negotiation_timeout" if tool_failure else error_code,
+                retry_class=RETRY_TRANSIENT if tool_failure else RETRY_MODEL_REPRESENTATION,
+                retryable=tool_failure,
                 exit_code=completed.returncode,
                 terminal_event_type=timeline.terminal_event_type,
                 attempt_count=attempt_count,
@@ -1884,15 +1920,23 @@ def _build_file_driven_cli_instruction(
     )
     base += _search_instruction(web_search)
     if output_schema_file is not None:
+        from pace.runtime.prompts import scoped_finding_review
+
+        evidence_instruction = (
+            "Return only the fields declared in the local review schema. Put its evidence in summary "
+            "and each requested application's reason. The Host records file identities and versions. "
+            if role == "finding_verifier" and scoped_finding_review(workdir)
+            else "The schema describes machine-owned requirements, not the complete mathematical report. "
+                 "Where additionalProperties is true, include all evidence and judgment fields required by "
+                 "the task prompt even when the schema does not list them; a routing verdict alone is incomplete. "
+        )
         return (
             base
             + f"The current structured-output schema is at `{output_schema_file}`; this exact path is also "
             "part of this task. Read it before answering. Complete exactly the task in the prompt, "
             "then make your final answer only one JSON object satisfying this schema and the complete task. "
-            "The schema describes machine-owned requirements, not the complete mathematical report. "
-            "Where additionalProperties is true, include all evidence and judgment fields required by "
-            "the task prompt even when the schema does not list them; a routing verdict alone is incomplete. "
-            "Do not return a prior schema version, Markdown fences, commentary, or an artifact-file confirmation."
+            + evidence_instruction
+            + "Do not return a prior schema version, Markdown fences, commentary, or an artifact-file confirmation."
         )
     return (
         base

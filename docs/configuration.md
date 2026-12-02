@@ -17,6 +17,7 @@
 | `--web-search-model` | primary model | Model for source-search calls. |
 | `--web-search-reasoning-effort` | primary effort | Effort for source-search calls. |
 | `--timeout-seconds` | `7200` | Shared timeout in seconds for core, Director, Survey, verifier, and writing calls. |
+| `--rci-exploration-seconds` | unset | Optional allowance for the initial Conjecture Explorer on each new question in standard research. For example, `1200` gives it 20 minutes. The turn saves this setting for resume. When the allowance expires, the Director receives any completed lead as research context. Later mechanism development and independent review use their usual budgets. |
 | `--output` | `outputs` | Root for new problem workspaces. |
 | `--json` / `--profile` | off | Machine event output / timing records. |
 

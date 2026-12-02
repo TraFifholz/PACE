@@ -199,6 +199,7 @@ def build_proof_contract_auditor_prompt(
             "current verified mathematical progress",
             artifact_refs.get("verified_progress_file", ""),
         ),
+        ("dependency index with on-demand originals and scope-specific receipts", artifact_refs.get("dependency_manifest", "")),
     ]
     files.extend(
         ("on-demand mathematical context (not verified authority)", ref)

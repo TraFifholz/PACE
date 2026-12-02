@@ -312,6 +312,41 @@ def verification_components(root: Path, report: dict) -> dict:
     }
 
 
+def _selected_application_uses(root: Path, selected: set[str], target_id: str) -> list[dict]:
+    from pace.contracts.research.memory import (
+        application_is_approved, application_review_bindings, check_binding,
+        load_application_review, read_json,
+    )
+    from pace.orchestrator.memory import RESEARCH_INDEX_REF
+
+    index = _read_state(root / RESEARCH_INDEX_REF, {"applications": {}})
+    uses = []
+    for app in index["applications"].values():
+        source, receipt = app["argument_ref"], app.get("review_ref")
+        if source not in selected or receipt not in selected or app["status"] != "APPLICABLE":
+            continue
+        if index["obligations"][app["obligation_id"]]["version"] != app["obligation_version"]:
+            continue
+        for bound in application_review_bindings(app):
+            check_binding(root, bound)
+        record = load_application_review(root, app)
+        if not record or record["target_contract_id"] != target_id or not application_is_approved(app, record):
+            continue
+        if read_json(root, record["request_ref"])["verification_ref"] != receipt:
+            raise ValueError("selected application receipt differs from its verified binding")
+        decision = next(row for row in record["verdict"]["application_checks"]
+                        if row["application_key"] == app["application_key"])
+        uses.append({
+            "source_ref": source, "verification_ref": receipt,
+            "application": {
+                "application_key": app["application_key"],
+                "obligation_id": app["obligation_id"], "obligation_version": app["obligation_version"],
+                "premise_refs": app["premise_refs"], "reason": decision.get("reason", ""),
+            },
+        })
+    return uses
+
+
 def write_dependency_manifest(
     *,
     workdir: Path,
@@ -335,6 +370,7 @@ def write_dependency_manifest(
         # Another round can publish an update between dispatch and assembly.
         history = _read_state(workdir / FINDINGS_STATE_REF, {"publications": []})
         from pace.contracts.research.memory import checked_finding_statement
+        from pace.runtime.prompts import scoped_finding_review
 
         rows = []
         for row in history["publications"]:
@@ -345,6 +381,8 @@ def write_dependency_manifest(
                 rows.append(row)
             elif statement := checked_finding_statement(workdir, source, receipt, target_id=target_contract_id):
                 rows.append({**row, "checked_statement": statement})
+        if scoped_finding_review(workdir):
+            rows.extend(_selected_application_uses(workdir, selected, target_contract_id))
     else:
         rows = [row for row in finding_entries(workdir)
                 if {row["source_ref"], row["verification_ref"], row["ref"]} & selected] if selected else []
@@ -354,8 +392,8 @@ def write_dependency_manifest(
         body = source.read_bytes()
         entries.append(
             {
-                **({"finding_id": row["finding_id"]} if row["finding_id"] else
-                   {"checked_statement": row["checked_statement"]}),
+                **({key: row[key] for key in ("finding_id", "checked_statement", "application")
+                    if row.get(key)}),
                 "source_ref": row["source_ref"],
                 "source_lines": [1, len(body.decode("utf-8").splitlines())],
                 "source_sha256": hashlib.sha256(body).hexdigest(),

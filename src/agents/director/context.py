@@ -25,7 +25,7 @@ from pace.contracts.research.memory import (
     public_file,
     read_json,
 )
-from pace.runtime.prompts import standard_workflow, standard_research
+from pace.runtime.prompts import rci_local_handoff_template, standard_workflow, standard_research
 
 
 def load_index(root):
@@ -284,6 +284,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
     focused = standard_workflow(root)
     local_research = focused and decision.agent_id == "research"
     standard = standard_research(root)
+    local_rci = decision.agent_id == "rci" and bool(rci_local_handoff_template(root))
     if local_research:
         _pin_finding_versions(root, selected)
     work_sources = set(selected)
@@ -302,7 +303,12 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
             if (root / ref).is_file()
         ),
     ]
+    # RCI phases share a frozen source pool. Track incidental sources separately
+    # until all direct premises and the latest relevant obstacle have been added.
+    rci_lookup = []
     background = archives if local_research else selected
+    if local_rci:
+        background = rci_lookup
     premises = set()
     required_premises = set()
     for ident in ids:
@@ -371,16 +377,16 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
                 or (direct and decision.next_step_kind == "REASSESS")
                 or not work_sources.isdisjoint(application_refs)
             )
-            if local_research and needed and ident in premises:
+            if (local_research or local_rci) and needed and ident in premises:
                 premise = index["obligations"][ident]
                 selected.extend((premise["statement_ref"], premise["scope_ref"]))
             destination = selected if needed else background
-            if local_research and needed and app["status"] == "APPLICABLE" and decision.next_step_kind != "REASSESS":
+            if (local_research or local_rci) and needed and app["status"] == "APPLICABLE" and decision.next_step_kind != "REASSESS":
                 # The current checked argument and its scoped decision suffice for ordinary reuse.
                 # Historical premises and the longer review stay readable, including on resume.
                 destination.extend((app["argument_ref"], app["review_ref"]))
                 deferred_sources.extend(sources)
-                archives.extend(sources)
+                background.extend(sources)
             else:
                 destination.extend(sources)
         elif direct:
@@ -501,6 +507,10 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         _, target_progress = research_progress(index)
         if target_progress["last_change_ref"]:
             archives.append(target_progress["last_change_ref"])
+    if local_rci:
+        primary = set(selected)
+        rci_lookup = list(dict.fromkeys(ref for ref in rci_lookup if ref not in primary))
+        selected.extend(rci_lookup)
     if local_research:
         skill_dir = work_ref(root, "resources/skills") + "/"
         # Host scheduling snapshots and method guides are available on demand.
@@ -585,6 +595,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
                 or (decision.next_step_kind == "APPLY_EXISTING" and not route_context.get("review_obligation_ids")))
            and standard else {}),
         "required_refs": list(dict.fromkeys(required)),
+        **({"rci_lookup_refs": [aliases[r] for r in rci_lookup]} if local_rci else {}),
         "archive_refs": [aliases[r] for r in archives if aliases[r] not in required],
         "bindings": bindings,
         "route_context": binding(root, route_ref),
@@ -641,6 +652,17 @@ def validate_research_delivery(
         payload["review_obligation_ids"] = frozen["review_obligation_ids"]
     delta_ref = str(folder / "research_delta.json")
     delta = prepare_delta(root, delta_ref, obligations)
+    if delta["applications"] and frozen.get("work_order"):
+        from pace.runtime.prompts import scoped_finding_review
+
+        if scoped_finding_review(root):
+            for app in delta["applications"]:
+                # The root target alone cannot distinguish two different uses
+                # of the same original. Named DAG scopes already have versions.
+                if app["obligation_id"] == "target" and not any(
+                    row.get("locator") for row in app["obligation_bindings"]
+                ):
+                    app["work_order_digest"] = digest(frozen["work_order"])
     if (
         delta["branch_id"] != context["branch_id"]
         or delta["obligation_ids"] != context["obligation_ids"]

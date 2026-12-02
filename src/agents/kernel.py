@@ -473,6 +473,7 @@ def build_math_verifier_kernel_prompt(
             f"On demand ({key}): `{ref}`"
             for key, ref in artifact_refs.items()
             if key not in {"problem_file", "target_contract_file", "proof_file"}
+            and not key.startswith("dependency_file_")
             and ref
             and (workdir / ref).is_file()
             and not is_rci_critic_material(ref)

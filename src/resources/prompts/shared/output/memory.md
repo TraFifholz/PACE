@@ -16,7 +16,7 @@ that must change before another attempt is useful. Distinguish an incomplete
 argument, unavailable source, numerical observation, and proved counterexample.
 An execution or transport failure is not a mathematical failure.
 
-Planner owns route choices. Survey records acquisition evidence and gaps.
+Planner records route dependencies and the evidence for changes. Survey records acquisition evidence and gaps.
 Research and Prover record their actual work, without claiming independent
 approval. Kernel may summarize only mathematics it actually checked, retaining
 all conditions and the unresolved whole-target obligations.

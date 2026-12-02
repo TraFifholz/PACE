@@ -30,11 +30,12 @@ class PipelineConfig:
     web_search_model: str = ""
     web_search_reasoning_effort: str = ""
     timeout_seconds: int | None = DEFAULT_CALL_TIMEOUT_SECONDS
+    rci_exploration_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in {None, "proof", "research"}:
             raise ValueError("mode must be proof or research")
-        for name in ("max_calls", "max_seconds", "max_rounds"):
+        for name in ("max_calls", "max_seconds", "max_rounds", "rci_exploration_seconds"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 1):
                 raise ValueError(f"{name} must be a positive integer")

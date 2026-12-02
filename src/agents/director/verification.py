@@ -42,7 +42,7 @@ from pace.contracts.proof.binding import (
 from pace.contracts.research.memory import digest
 from pace.runtime.identifiers import new_id
 from pace.runtime.json_values import as_dict as _as_dict
-from pace.runtime.prompts import standard_research
+from pace.runtime.prompts import scoped_finding_review, standard_research
 
 
 class DirectorVerifierError(RuntimeError):
@@ -248,6 +248,10 @@ def _verify_candidate(
             "plan_file": plan_ref,
             "source_file": authority_ref,
         }
+        dependencies = {}
+        if scoped_finding_review(root) and context.get("assignment_ref"):
+            dependencies = _review_dependencies(root, proof_ref, target_id)
+            artifact_refs.update(dependencies)
 
         verification_call_ids: dict[str, str] = {}
 
@@ -295,6 +299,7 @@ def _verify_candidate(
             previous_proof_id=previous_proof_id,
             previous_math_verifier_kernel=previous_kernel,
             agent_call_ids=verification_call_ids,
+            search_context_refs=dependencies,
             prior_scope=(
                 _prior_scope(root, context.get("completed_result_refs", ()), result_ref, target_id)
                 if continue_scope and standard_research(root) else None
@@ -435,6 +440,30 @@ def _write_repair_context(
         },
     )
     return reference
+
+
+def _review_dependencies(root, proof_ref, target_id):
+    """Expose the Host-checked versions to both reviewers through one optional index."""
+    from pace.agents.director.context import task_context
+    from pace.contracts.research.memory import read_json
+
+    ref = str(Path(proof_ref).with_name("dependency_manifest.json"))
+    if not (root / ref).is_file():
+        return {}
+    manifest = read_json(root, ref)
+    if manifest["target_contract_id"] != target_id:
+        raise ValueError("dependency manifest belongs to another target")
+    context = task_context(root, proof_ref)
+    required = set(context["required_refs"])
+    versions = {row["source_ref"]: row["sha256"] for row in context["bindings"] if row["ref"] in required}
+    files = {}
+    for entry in manifest["entries"]:
+        for kind in ("source", "verification"):
+            path = entry[f"{kind}_ref"]
+            if versions.get(path) != entry[f"{kind}_sha256"]:
+                raise ValueError(f"review dependency differs from the frozen assignment: {path}")
+            files.setdefault(path, None)
+    return {"dependency_manifest": ref, **{f"dependency_file_{i}": path for i, path in enumerate(files)}}
 
 
 def _prior_scope(root, completed_refs, current_result, target_id):

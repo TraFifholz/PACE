@@ -1,47 +1,26 @@
 ---
 name: dispatch-planner
-description: Choose Planner to create, revise, or rewrite the mathematical route.
+description: Ask Planner to expand the proof DAG at a consequential branch.
 ---
 
-# Calling planner
+# Calling Planner
 
-Read the [common dispatch guidance](../dispatch.md)
-together with these role-specific instructions.
+Send a known derivation directly to Research. Send a precise gap that needs a
+new construction or mechanism directly to RCI. Call Planner when the choice
+between routes turns on unresolved dependencies, or when new evidence changes
+which route is viable and the existing graph needs to be updated.
 
-Call Planner when several dependent decisions need a shared route, or when
-committed evidence leaves a consequential dependency or branch choice unresolved.
-If the next concrete task is clear, dispatch it directly under an existing
-obligation or the root target. For an initial route, state the dependencies that
-need coordination. For a revision, state the route choice that needs resolution.
-Send assembly-ready work directly to Prover.
+Give Planner the target inference, the routes in question, and the evidence
+for the affected dependency. Use the frozen route and its relations as the
+base. Ask which obligations are shared, which are alternatives, and what would
+become provable on each branch. On return, choose an open obligation yourself
+and dispatch it with its premises.
 
-For `planner`, begin with CREATE_ROUTE, REVISE_ROUTE, or REWRITE_ROUTE.
-Use CREATE_ROUTE when no usable route exists. Use REVISE_ROUTE when a committed
-result changes a bounded part of the existing route; provide its exact current
-reference and the evidence motivating the change. Use REWRITE_ROUTE when the
-main approach is invalidated or the impact cannot be kept local. Ask the Planner
-to determine the mathematical changes and their downstream effects. Do not
-prescribe the replacement lemmas, dependencies or proof order.
-
-A calculation may justify reconsidering a dependency before the replacement
-has been proved. Provide the frozen route and the original calculation. Ask
-Planner to identify the affected use and the remaining proof obligations.
-
-
-## Versioned task continuity
-
-For each load-bearing obligation, preserve its stable identity, exact scope,
-parent objective, and intended consumer. Mark whether it is required by the
-original target or is a sufficient condition of this particular route.
-
-Keep a proved result separate from its proposed application. Record the missing
-application argument and the conditions that must hold at the consumer. Neither
-a completed task nor a checked premise alone closes that application.
-
-Use the supplied frozen route as the revision base. Update only affected
-obligations and consumers. Keep detailed proofs in their original manuscripts;
-the route states the dependencies, unresolved implications, and next bounded
-work item. A route rewrite requires a concrete reason that local revision is
-insufficient. Never rename an unchanged gap as a newly solved route node.
-
-Ask for the next mathematical task and the gap it addresses in the literal target. Preserve live dependency anchors and cite changed evidence by version and section.
+Begin the Planner brief with CREATE_ROUTE, REVISE_ROUTE or REWRITE_ROUTE.
+Use CREATE_ROUTE for the first graph when the branch question warrants one.
+For REPLAN, cite the relevant originals in change_refs and identify what has
+changed since the last graph. Use REVISE_ROUTE for the affected part and
+REWRITE_ROUTE if the new evidence invalidates the central dependency structure.
+If the existing graph already accounts for the same evidence and consequence,
+proceed from it. For example, a counterexample already recorded against one
+construction can motivate asking RCI for a different construction immediately.

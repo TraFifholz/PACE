@@ -41,11 +41,17 @@ def build_rci_handler(*, llm, workdir):
                 for ref in kwargs["input_refs"]
                 if ref not in excluded and (root / ref).is_file()
             )
-            related = tuple(ref for ref in selected if Path(ref).name == "candidate.md")
+            work_item = root / context["assignment_ref"]
+            frozen_path = work_item.with_name("context.json")
+            frozen = json.loads(frozen_path.read_text()) if frozen_path.is_file() else {}
+            lookup = set(frozen.get("rci_lookup_refs", ()))
+            related = tuple(
+                ref for ref in selected if ref not in lookup and Path(ref).name == "candidate.md"
+            )
             mechanisms = {
                 ref: _mechanism_identity(root, ref)
                 for ref in selected
-                if Path(ref).name == "mechanism.md"
+                if ref not in lookup and Path(ref).name == "mechanism.md"
             }
             sources = tuple(
                 ref for ref in selected if ref not in related and ref not in mechanisms
@@ -53,7 +59,29 @@ def build_rci_handler(*, llm, workdir):
             independent = _independent_source_refs(
                 root, context["completed_result_refs"]
             )
-            RciPipeline(phase_runner=RciPhaseRunner(llm=llm)).run(
+            brief = decision.prompt_brief
+            if "rci_lookup_refs" in frozen:
+                # The execution copy of decision.input_refs includes every frozen
+                # prerequisite. Its membership cannot identify a Director citation.
+                route = json.loads((root / frozen["route_context"]["ref"]).read_text())
+                aliases = {row["source_ref"]: row["ref"] for row in frozen["bindings"]}
+                passages = []
+                for node in route["obligations"]:
+                    for part in ("statement", "scope"):
+                        ref = aliases.get(node.get(f"{part}_ref"))
+                        locator = node.get(f"{part}_locator")
+                        if ref and locator:
+                            passages.append(f"- `{ref}{locator}`")
+                if passages:
+                    brief += "\nAssigned DAG passages:\n" + "\n".join(dict.fromkeys(passages))
+            else:
+                # Older work orders froze their source list without priorities.
+                direct_refs = set(decision.input_refs) | set(decision.change_refs)
+                for _, premises in decision.review_uses:
+                    direct_refs.update(premises or ())
+                lookup = {ref for ref in independent.intersection(sources) - direct_refs
+                          if "sources" in Path(ref).parts}
+            RciPipeline(phase_runner=RciPhaseRunner(llm=llm, background_sources=lookup)).run(
                 workdir=root,
                 round_root=attempt,
                 round_index=kwargs["round_index"],
@@ -68,7 +96,7 @@ def build_rci_handler(*, llm, workdir):
                 ),
                 related_candidate_refs=related,
                 mechanisms=mechanisms,
-                task_brief=decision.prompt_brief,
+                task_brief=brief,
             )
             saved = json.loads(outcome_path.read_text())
 

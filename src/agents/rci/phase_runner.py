@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,10 +15,11 @@ from pace.artifacts.events import publish_progress, read_events
 from pace.artifacts.workspace import (
     _write_json_atomic as _write_json,
 )
-from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, stage_ref
+from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material, path_has_symlink_component, stage_ref
 from pace.contracts.research.memory import digest
+from pace.runtime.llm import CALL_BUDGET_EXHAUSTED
 from pace.runtime.agent_environment import prepare_role_environment
-from pace.runtime.prompts import standard_workflow, render_prompt_template
+from pace.runtime.prompts import rci_local_handoff_template, standard_workflow, render_prompt_template
 from pace.runtime.schema import STRING, STRING_LIST, closed_object
 from pace.runtime.semantic import (
     SemanticInterfaceFailure,
@@ -67,6 +69,31 @@ class RciPhaseError(RuntimeError):
 class RciBudgetExhausted(RuntimeError):
     """A bounded research dispatch stopped without a mathematical rejection."""
 
+    def __init__(self, reason, *, lead_ref=""):
+        super().__init__(reason)
+        self.lead_ref = lead_ref
+
+    @classmethod
+    def exploration(cls, root, directory):
+        # A terminated process has not submitted a manuscript. Expose only
+        # an author's finished research note, never a partial finding or stdout.
+        path = directory / "change.md"
+        lead = ""
+        outputs = {}
+        if path.is_file() and not path_has_symlink_component(root, path):
+            try:
+                content = path.read_bytes()
+                last = content.decode("utf-8").rstrip().rsplit("\n\n", 1)[-1]
+                kind, _, summary = last.partition(": ")
+                if kind in {"LOCAL_RESULT", "METHOD_OBSTRUCTION"} and summary.strip():
+                    lead = _relative_ref(path, root)
+                    outputs[lead] = digest(content)
+            except UnicodeDecodeError:
+                pass  # The writer may have been interrupted mid-character.
+        reason = "RCI_EXPLORATION_BUDGET_EXHAUSTED"
+        _write_json(directory / "completed_phase.json", {"budget_reason": reason, "outputs": outputs})
+        return cls(reason, lead_ref=lead)
+
 
 class BudgetedPhaseRunner:
     """Bound new RCI phases while letting committed phases replay on recovery."""
@@ -113,9 +140,10 @@ class RciPhaseResult:
 class RciPhaseRunner:
     """Execute each fixed RCI role without a redundant Composer call."""
 
-    def __init__(self, *, llm: Any, semantic_call_fn: Any = semantic_call) -> None:
+    def __init__(self, *, llm: Any, semantic_call_fn: Any = semantic_call, background_sources=()) -> None:
         self.llm = llm
         self.semantic_call_fn = semantic_call_fn
+        self.background_sources = frozenset(background_sources)
 
     def run(
         self,
@@ -129,6 +157,7 @@ class RciPhaseRunner:
         round_index: int = 0,
         allowed_actions: Iterable[str] = (),
         routing_context: Mapping[str, Any] | None = None,
+        exploration_seconds: int | None = None,
     ) -> RciPhaseResult:
         """Run one append-only phase call with available predecessor context."""
         binding = role_binding(phase)
@@ -154,7 +183,12 @@ class RciPhaseRunner:
                 allowed_actions=allowed_actions,
                 routing=routing,
                 progress_context=progress_context,
+                exploration_seconds=exploration_seconds,
             )
+        except RciBudgetExhausted as exc:
+            publish_progress(root, **progress_context, status="completed", notice=str(exc),
+                             artifact_refs=[exc.lead_ref] if exc.lead_ref else [])
+            raise
         except Exception:
             publish_progress(root, **progress_context, status="failed")
             raise
@@ -178,11 +212,13 @@ class RciPhaseRunner:
         allowed_actions: Iterable[str],
         routing: dict[str, Any],
         progress_context: dict[str, Any],
+        exploration_seconds: int | None,
     ) -> RciPhaseResult:
         phase = binding.phase
         round_index = progress_context["round_index"]
         actions = tuple(allowed_actions) or PHASE_ACTIONS.get(phase, ())
         compact = standard_workflow(root)
+        local_author = phase in AUTHORS and bool(rci_local_handoff_template(root))
         if compact and phase == "MECHANISM_EXPLORER":
             actions = tuple("SUBMIT_MECHANISM" if action == "CLAIM_RESOLVED" else action for action in actions)
         fields = {}
@@ -253,6 +289,19 @@ class RciPhaseRunner:
         prompt_path = target_dir / "final_prompt.md"
         checkpoint = target_dir / "completed_phase.json"
 
+        assembly = json.loads(assembly_path.read_text()) if assembly_path.is_file() else None
+        background = set()
+        if compact and phase in AUTHORS:
+            other_inputs = {ref for kind, refs in normalized.items() if kind != "SOURCE" for ref in refs}
+            priorities = assembly.get("background_sources", ()) if assembly is not None else self.background_sources
+            background = set(priorities).intersection(normalized.get("SOURCE", ())) - other_inputs
+
+        if exploration_seconds:
+            prompt_seed += (
+                f"\nThis initial exploration has a {exploration_seconds}-second allowance. "
+                "When a usable lead emerges, save change.md as one complete write with its closing "
+                "LOCAL_RESULT or METHOD_OBSTRUCTION paragraph, or submit the finished original immediately."
+            )
         final_prompt = build_prompt(
             workdir=root,
             task=prompt_seed,
@@ -263,6 +312,7 @@ class RciPhaseRunner:
                 if routing.get(key) and not (compact and key == "base_mechanism_ref")
             },
             input_refs=normalized,
+            lookup_refs=background,
             output_directory=_relative_ref(target_dir, root),
             findings_directory=_relative_ref(finding_dir, root)
             if phase not in CRITICS
@@ -277,8 +327,7 @@ class RciPhaseRunner:
             "contents": {ref: digest((root / ref).read_bytes()) for ref in allowed},
             "routing": routing,
         }
-        if assembly_path.is_file():
-            assembly = json.loads(assembly_path.read_text())
+        if assembly is not None:
             if assembly["phase_inputs"] != inputs_snapshot:
                 raise RciPhaseError(
                     "saved RCI phase task changed; create a new phase version",
@@ -291,17 +340,22 @@ class RciPhaseRunner:
                     _relative_ref(path, root) for path in finding_dir.glob("*.md")
                 ),
             }
+            if background:
+                assembly["background_sources"] = sorted(background)
             _write_json(assembly_path, assembly)
 
         if checkpoint.is_file():
             cached = json.loads(checkpoint.read_text())
             outputs = cached["outputs"]
             receipt_ref = _relative_ref(output_path, root)
-            if receipt_ref not in outputs:
+            stopped = cached.get("budget_reason") == "RCI_EXPLORATION_BUDGET_EXHAUSTED"
+            if stopped and (not exploration_seconds or set(outputs) - {_relative_ref(target_dir / "change.md", root)}):
+                raise RciPhaseError("invalid exploration budget checkpoint", phase=phase)
+            if not stopped and receipt_ref not in outputs:
                 raise RciPhaseError("committed RCI receipt is missing", phase=phase)
             for ref, expected in outputs.items():
                 path = root / ref
-                content = path.read_bytes() if path.is_file() else None
+                content = path.read_bytes() if path.is_file() and not path_has_symlink_component(root, path) else None
                 if content is None or digest(content) != expected:
                     raise RciPhaseError("committed RCI artifact changed", phase=phase)
                 if ref == receipt_ref:
@@ -315,17 +369,37 @@ class RciPhaseRunner:
                 phase_ref=_relative_ref(target_dir, root),
                 reason="exact committed inputs and outputs unchanged",
             )
+            if stopped:
+                raise RciBudgetExhausted(cached["budget_reason"], lead_ref=next(iter(outputs), ""))
             return RciPhaseResult(receipt, tuple(outputs))
 
         previous = set(assembly["finding_refs_before"])
         calls = []
-        for event in read_events(root):
+        events = read_events(root)
+        for event in events:
             if (
                 event.get("event_kind") == "SEMANTIC_CALL_STARTED"
                 and event.get("task_id") == progress_context["task_id"]
             ):
                 ref = event["call_ref"]
                 calls.append((ref, json.loads((root / ref).read_text())))
+        deadline = None
+        if exploration_seconds:
+            call_ids = {record["call_id"] for _, record in calls}
+            used = 0.0
+            for event in events:
+                ident = event.get("call_id") or event.get("metadata", {}).get("call_id")
+                if ident not in call_ids:
+                    continue
+                if event["event_kind"] == "TRANSPORT_TIMING":
+                    used += event["elapsed_seconds"]
+                if event["event_kind"] == "TRANSPORT_ATTEMPT_FINISHED" and event.get("error_code") == CALL_BUDGET_EXHAUSTED:
+                    raise RciBudgetExhausted.exploration(root, target_dir)
+            deadline = time.monotonic() + exploration_seconds - used
+
+        def remaining_budget():
+            return {"call_budget_seconds": max(0.0, deadline - time.monotonic())} if deadline is not None else {}
+
         author_ref = next(
             (
                 ref
@@ -345,32 +419,57 @@ class RciPhaseRunner:
             return sorted(
                 ref for path in finding_dir.glob("*.md")
                 if (ref := _relative_ref(path, root)) not in previous
+                and (not local_author or
+                     (path.is_file() and not path_has_symlink_component(root, path) and path.read_bytes().strip()))
             )
 
         def normalize_receipt(payload):
-            return normalize_author_receipt(
+            receipt = normalize_author_receipt(
                 payload,
                 own_outputs={*allowed_outputs, *new_findings()},
                 own_mechanism=_relative_ref(target_dir / "mechanism.md", root),
             )
+            # With no earlier mechanism to select, an explicit, supplied premise
+            # remains a dependency of the new manuscript, not its revision parent.
+            base = receipt.get("base_mechanism_ref")
+            if (base and not routing.get("base_mechanism_ref") and not normalized.get("MECHANISM")
+                    and base in receipt.get("dependency_refs", ()) and base in allowed):
+                receipt.pop("base_mechanism_ref")
+            return receipt
 
         normalizer = normalize_receipt if compact and phase in AUTHORS else None
 
         def change_source(payload):
-            if not compact or phase not in AUTHORS or (target_dir / "change.md").is_file():
+            if not compact or phase not in AUTHORS:
+                return ""
+            action = payload.get("action")
+            drafts = new_findings() if action == "HANDOFF" else []
+            if local_author:
+                # The author may have saved an early lead before finishing the
+                # submitted argument. Route the finished original to its reader.
+                if action == "HANDOFF" and len(drafts) == 1:
+                    return drafts[0]
+                if action == "SUBMIT_MECHANISM" and not new_findings():
+                    return _relative_ref(target_dir / "mechanism.md", root)
+            change = target_dir / "change.md"
+            if change.is_file() and (not local_author or change.read_bytes().strip()):
                 return ""
             name = {
                 "PROPOSE_MECHANISM": "mechanism.md",
                 "SUBMIT_MECHANISM": "mechanism.md",
                 "PROPOSE_CONJECTURE": "candidate.md",
                 "CLAIM_RESOLVED": "mechanism.md" if compact else "closure_brief.md",
-            }.get(payload.get("action"))
+            }.get(action)
             if name:
                 return _relative_ref(target_dir / name, root)
-            if payload.get("action") == "HANDOFF":
-                drafts = new_findings()
+            if action == "HANDOFF":
                 if len(drafts) == 1 and (root / drafts[0]).read_bytes().strip():
                     return drafts[0]
+                if local_author and not drafts:
+                    name = "candidate.md" if phase == "CONJECTURE_EXPLORER" else "mechanism.md"
+                    original = target_dir / name
+                    if original.is_file() and not path_has_symlink_component(root, original):
+                        return _relative_ref(original, root)
             return ""
 
         def receipt_errors(payload):
@@ -432,7 +531,10 @@ class RciPhaseRunner:
             authority="SEARCH_CONTEXT_ONLY",
             fatal_scope="CALL",
         )
-        optional_methods = methods if compact and phase in AUTHORS | CRITICS else ()
+        optional = set(methods) if compact and phase in AUTHORS | CRITICS else set()
+        optional.update(background)
+        primary = tuple(ref for ref in allowed if ref not in optional)
+        archive = [ref for ref in allowed if ref in optional]
         try:
             result = None
             if author_ref:
@@ -454,15 +556,16 @@ class RciPhaseRunner:
                     final_prompt,
                     workdir=root,
                     call_name=_call_name(target_dir, suffix="semantic"),
-                    input_refs=tuple(ref for ref in allowed if ref not in optional_methods),
+                    input_refs=primary,
                     semantic_call_fn=self.semantic_call_fn,
                     role=role,
                     normalizer=normalizer,
                     host_metadata={
                         "agent_id": binding.role.lower(),
+                        **remaining_budget(),
                         "resume_from_call_ref": author_ref,
                         "read_scope": "declared",
-                        "archive_refs": list(optional_methods),
+                        "archive_refs": archive,
                         "target_contract_id": str(target_contract_id),
                         "round_index": round_index,
                         "task_id": progress_context["task_id"],
@@ -508,6 +611,9 @@ class RciPhaseRunner:
         ):
             raw_ref = str(result.host.get("response_ref") or "")
             drafts = tuple(ref for ref in allowed_outputs if (root / ref).is_file())
+            correction_inputs = primary if local_author else allowed
+            if local_author:
+                drafts = (*drafts, *new_findings())
             correction = render_prompt_template(
                 "rci/shared/receipt_correction.md",
                 workdir=root,
@@ -557,7 +663,7 @@ class RciPhaseRunner:
                 workdir=root,
                 call_name=_call_name(target_dir, suffix="receipt_correction"),
                 input_refs=tuple(
-                    dict.fromkeys((*allowed, *drafts, *((raw_ref,) if raw_ref else ())))
+                    dict.fromkeys((*correction_inputs, *drafts, *((raw_ref,) if raw_ref else ())))
                 ),
                 semantic_call_fn=self.semantic_call_fn,
                 role=role,
@@ -565,7 +671,9 @@ class RciPhaseRunner:
                 normalizer=normalizer,
                 host_metadata={
                     "agent_id": binding.role.lower(),
+                    **remaining_budget(),
                     "read_scope": "declared",
+                    **({"archive_refs": archive} if local_author else {}),
                     "task_id": progress_context["task_id"],
                     "parent_task_id": progress_context["parent_task_id"],
                     "stage_ref": stage_ref(round_index, workdir=root),
@@ -591,6 +699,10 @@ class RciPhaseRunner:
                     "allowed_actions": list(actions),
                 },
             )
+        if exploration_seconds and isinstance(result, SemanticInterfaceFailure) and any(
+            row.get("error_code") == CALL_BUDGET_EXHAUSTED for row in result.diagnostics
+        ):
+            raise RciBudgetExhausted.exploration(root, target_dir)
         if isinstance(
             result, (SemanticInterfaceFailure, SemanticRepresentationFailure)
         ):

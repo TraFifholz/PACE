@@ -164,6 +164,8 @@ class DirectorHarness:
                 "control_context": policy["control_context"],
                 "max_calls": policy.get("max_calls"),
                 "max_seconds": policy.get("max_seconds"),
+                **({"rci_exploration_seconds": policy["rci_exploration_seconds"]}
+                   if policy.get("rci_exploration_seconds") else {}),
                 "max_rounds": policy.get("max_rounds"),
             },
         )
@@ -190,6 +192,8 @@ class DirectorHarness:
                     "max_proof_states": self.config.max_proof_states,
                     "max_calls": self.config.max_calls,
                     "max_seconds": self.config.max_seconds,
+                    **({"rci_exploration_seconds": self.config.rci_exploration_seconds}
+                       if self.config.rci_exploration_seconds else {}),
                     "max_rounds": self.config.max_rounds,
                     "mode": self.config.mode,
                     "requested_mode": self.config.mode,

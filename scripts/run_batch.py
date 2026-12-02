@@ -752,7 +752,7 @@ def _problem_command(
             command.extend(["--resource-variant", str(codex["resource_variant"])])
         if pipeline.get("max_proof_states") is not None:
             command.extend(["--max-proof-states", str(pipeline["max_proof_states"])])
-        for option in ("max_calls", "max_seconds"):
+        for option in ("max_calls", "max_seconds", "rci_exploration_seconds"):
             if pipeline.get(option) is not None:
                 _positive_int(pipeline[option], f"config.pipeline.{option}")
                 command.extend(["--" + option.replace("_", "-"), str(pipeline[option])])

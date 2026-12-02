@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+from importlib.metadata import Distribution
 from pathlib import Path, PurePosixPath
 
 from pace.artifacts.workspace import path_has_symlink_component, work_ref
@@ -31,6 +32,17 @@ def standard_research(workdir: Path) -> bool:
     policy = Path(workdir) / work_ref(workdir, "state/research_execution_policy.json")
     return (policy.is_file() and json.loads(policy.read_text())["mode"] == "research"
             and standard_workflow(workdir))
+
+
+def rci_local_handoff_template(workdir: Path) -> str | None:
+    """Earlier turns keep the RCI input and delivery contract in their snapshot."""
+    ref = "rci/shared/local_handoff.md"
+    return ref if standard_research(workdir) and (prompt_root(workdir) / ref).is_file() else None
+
+
+def scoped_finding_review(workdir: Path) -> bool:
+    """Select the local review contract shipped in this research turn's snapshot."""
+    return standard_research(workdir) and (prompt_root(workdir) / "finding_verifier/scoped_review.md").is_file()
 
 
 def _standard_manifest(manifest: dict) -> bool:
@@ -75,6 +87,18 @@ def project_skill_paths(workdir: Path) -> tuple[Path | None, list[str]]:
     return project, entries
 
 
+def _installed_resource_files() -> list[Path] | None:
+    """Use the owning wheel's RECORD, even when a checkout is on sys.path."""
+    location = _PACKAGED_RESOURCES.parent.parent
+    for dist in Distribution.discover(name="pace-proof-agent", path=[str(location)]):
+        if Path(dist.locate_file("pace/resources")).resolve() == _PACKAGED_RESOURCES:
+            files = [Path(dist.locate_file(item)) for item in dist.files or ()
+                     if item.parts[:2] == ("pace", "resources")]
+            if files:
+                return files
+    return None  # Source checkouts and editable installs use their resource tree.
+
+
 def materialize_run_resources(
     workdir: Path,
     *,
@@ -114,8 +138,11 @@ def materialize_run_resources(
     if atlas is not None:
         sources.append((atlas, destination / "skills" / "reasatlas-query"))
     try:
+        installed = _installed_resource_files()
         for source, target in sources:
-            for path in sorted(source.rglob("*")):
+            paths = (source.rglob("*") if installed is None or source == atlas else
+                     (path for path in installed if path.is_relative_to(source)))
+            for path in sorted(paths):
                 if not path.is_file() or path.suffix not in {
                     ".md",
                     ".json",

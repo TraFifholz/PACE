@@ -367,7 +367,10 @@ def _semantic_call_once(
     from pace.runtime.structured_output import complete_structured_result
     from pace.runtime.llm import recover_pending_completion
 
+    from pace.runtime.prompts import standard_research
+
     root = Path(workdir)
+    host_metadata = {**(host_metadata or {}), "normalize_fields": standard_research(root)}
     allowed_inputs = tuple(str(item) for item in input_refs)
     recovered = recover_pending_completion(
         root,
@@ -415,7 +418,7 @@ def _semantic_call_once(
     diagnostics: list[dict[str, Any]] = []
     invocation_ids: list[str] = []
     payload: dict[str, Any] = {}
-    acceptance_failed = False
+    host_error = ""
     transport = (
         recovered[2]
         if recovered
@@ -427,6 +430,9 @@ def _semantic_call_once(
             output_schema=spec.semantic_schema,
             ledger_context={
                 "input_refs": allowed_inputs,
+                **({"call_budget_seconds": host_metadata["call_budget_seconds"]}
+                   if "call_budget_seconds" in host_metadata else {}),
+                "normalize_fields": host_metadata["normalize_fields"],
                 "call_id": call_id,
                 "call_ref": call_ref,
                 "resume_from_call_ref": (host_metadata or {}).get(
@@ -486,48 +492,44 @@ def _semantic_call_once(
             try:
                 decoded, _ = load_model_json(unwrap_json_response(raw))
                 payload, _ = decode_structured_fields(decoded, spec.semantic_schema)
+                diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
             except ValueError:
                 pass
     else:
         try:
-            payload, repairs = decode_structured_fields(
-                json.loads(raw), spec.semantic_schema
-            )
-            if repairs:
-                _write_json_atomic(
-                    trace_dir / "receipt_normalization.json",
-                    {
-                        "json_pointers": repairs,
-                        "response_ref": (Path(transport.artifact_dir) / "response.txt")
-                        .relative_to(root)
-                        .as_posix(),
-                    },
-                )
-            diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
-            if not diagnostics and spec.normalizer is not None:
-                payload = spec.normalizer(payload)
-                diagnostics.extend(
-                    validate_semantic_payload(payload, spec.semantic_schema)
-                )
-            if not diagnostics and spec.validator is not None:
-                diagnostics.extend(spec.validator(payload))
-        except Exception as exc:
-            payload = {}
-            diagnostics.append(
-                {
-                    "stage": "parse",
-                    "attempt": 1,
-                    "error_type": type(exc).__name__,
-                    "message": str(exc),
-                }
-            )
-        representation_failed = bool(diagnostics)
+            decoded, escapes = load_model_json(unwrap_json_response(raw))
+        except ValueError as exc:
+            diagnostics.append({"stage": "parse", "error_type": type(exc).__name__, "message": str(exc)})
+        else:
+            payload = decoded
+            stage = "normalization"
+            try:
+                payload, repairs = decode_structured_fields(payload, spec.semantic_schema)
+                if repairs or escapes:
+                    _write_json_atomic(trace_dir / "receipt_normalization.json", {
+                        "json_pointers": repairs, "escaped_positions": list(escapes),
+                        "response_ref": (Path(transport.artifact_dir) / "response.txt").relative_to(root).as_posix(),
+                    })
+                stage = "schema"
+                diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
+                if not diagnostics and spec.normalizer is not None:
+                    stage = "normalization"
+                    payload = spec.normalizer(payload)
+                    diagnostics.extend(validate_semantic_payload(payload, spec.semantic_schema))
+                if not diagnostics and spec.validator is not None:
+                    stage = "validation"
+                    diagnostics.extend(spec.validator(payload))
+            except Exception as exc:
+                host_error = "HOST_VALIDATION_FAILED"
+                diagnostics.append({"stage": stage, "reason_code": host_error,
+                                    "error_type": type(exc).__name__, "message": str(exc)})
+        representation_failed = bool(diagnostics) and not host_error
         if not diagnostics and spec.on_accept is not None:
             try:
                 spec.on_accept(payload)
             except Exception as exc:
                 # A failed Host commit cannot be repaired by another model call.
-                acceptance_failed = True
+                host_error = "HOST_ACCEPTANCE_FAILED"
                 diagnostics.append(
                     {
                         "stage": "acceptance",
@@ -590,7 +592,7 @@ def _semantic_call_once(
         "semantic_status": "FAILED" if representation_failed else "NOT_EVALUATED",
         "retry_owner": (
             "HOST"
-            if acceptance_failed
+            if host_error
             else "HOST_SCHEMA"
             if transport_metadata.get("status") == "FAILED"
             and any(
@@ -616,7 +618,7 @@ def _semantic_call_once(
     # A failed handoff may need its decoded fields to resume a local correction.
     # Successful calls already committed the accepted receipt in their owning stage.
     trace = {"host": host, "diagnostics": diagnostics}
-    if representation_failed or acceptance_failed:
+    if representation_failed or host_error:
         trace["payload"] = payload
     _write_json_atomic(trace_dir / "interface_result.json", trace)
     finish_call(
@@ -640,8 +642,8 @@ def _semantic_call_once(
             _as_dict(host.get("host_metadata")).get("root_failure_id") or ""
         ),
         error_code=(
-            "HOST_ACCEPTANCE_FAILED"
-            if acceptance_failed
+            host_error
+            if host_error
             else str(
                 getattr(transport, "error_code", "") or "SEMANTIC_VALIDATION_FAILED"
             )
@@ -650,7 +652,7 @@ def _semantic_call_once(
         ),
         retry_class=(
             RETRY_DETERMINISTIC_HOST
-            if acceptance_failed
+            if host_error
             else RETRY_MODEL_REPRESENTATION
             if representation_failed
             else str(getattr(transport, "retry_class", "") or "")
