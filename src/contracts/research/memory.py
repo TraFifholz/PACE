@@ -416,6 +416,12 @@ def application_review_bindings(app: dict) -> list[dict]:
     return list({digest(row): row for row in bindings}.values())
 
 
+def commissioned_scope_ref(item: dict) -> str | None:
+    """Return the work order only when it defines the judgment in this frozen request."""
+    order = item.get("work_order", {})
+    return order["ref"] if order.get("kind") == "LOCAL_APPLICATION_SCOPE" else None
+
+
 class ContextOnlyOriginal(ValueError):
     """A committed mathematical original can be read but has no standalone reuse grant."""
 
@@ -575,6 +581,8 @@ def load_application_review(root: Path, app: dict) -> dict | None:
         check_binding(root, record["review_binding"])
     for row in (*request["manuscript_bindings"], *item.get("premise_evidence", ())):
         check_binding(root, row)
+    if commissioned_scope_ref(item) != app.get("work_order_ref"):
+        raise ValueError("application review has a different commissioned scope")
     if "work_order" in item:
         check_binding(root, item["work_order"])
         if app.get("work_order_digest") and digest(
@@ -612,6 +620,7 @@ def application_is_approved(app: dict, record: dict) -> bool:
         and matching[0].get("reuse_authorized") is True
         and matching[0].get("obligation_id") == app["obligation_id"]
         and matching[0].get("obligation_version") == app["obligation_version"]
+        and (not app.get("work_order_ref") or matching[0].get("scope_ref") == app["work_order_ref"])
         and matching[0].get("status") == "APPLICABLE"
         and bool(review)
         and matching[0].get("review_ref") == review["ref"]
@@ -627,6 +636,7 @@ def application_review_identity(app: dict) -> str:
             "obligation_id": app["obligation_id"],
             "obligation_version": app["obligation_version"],
             **({"work_order_digest": app["work_order_digest"]} if "work_order_digest" in app else {}),
+            **({"scope_kind": "LOCAL_APPLICATION_SCOPE"} if app.get("work_order_ref") else {}),
             "evidence": sorted(
                 {digest(row) for row in application_review_bindings(app)}
             ),

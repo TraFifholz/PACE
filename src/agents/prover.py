@@ -68,7 +68,7 @@ def compose_dependency_task(**kwargs: Any) -> tuple[str, str]:
     if entries and scoped_finding_review(kwargs["workdir"]):
         return ref, (
             f"The Host's versioned dependency index is `{ref}`. An application entry covers only "
-            "the named obligation with its recorded premises. Use the original and the checked scope, "
+            "the named obligation or its commissioned use, with the recorded premises and limits. Use the original and the checked scope, "
             "cite the relevant section, and prove any new connection."
         )
     if lean:

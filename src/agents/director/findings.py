@@ -790,7 +790,12 @@ def _check_application_group(
                         read_json(root, order).get("prompt_brief")
                     ) != app["work_order_digest"]:
                         raise ValueError("application work order differs from its committed use")
-                    item["work_order"] = binding(root, order, kind="DIRECTOR_WORK_ORDER")
+                    kind = "DIRECTOR_WORK_ORDER"
+                    if scope_ref := app.get("work_order_ref"):
+                        if scope_ref != order or not app.get("work_order_digest"):
+                            raise ValueError("commissioned local scope must bind its original task")
+                        kind = "LOCAL_APPLICATION_SCOPE"
+                    item["work_order"] = binding(root, order, kind=kind)
         refs = [*(finding["refs"] if publication else ()), *siblings]
         if compact and publication:
             request["publication_inputs"] = list(
@@ -925,7 +930,8 @@ def _check_application_group(
                 [
                     *(() if request.get("compact_review") else (request_ref,)),
                     *(r["ref"] for r in bindings
-                      if r != request.get("prior_review") and r.get("kind") != "DIRECTOR_WORK_ORDER"),
+                      if r != request.get("prior_review")
+                      and r.get("kind") not in {"DIRECTOR_WORK_ORDER", "LOCAL_APPLICATION_SCOPE"}),
                     *request.get("manuscript_inputs", []),
                 ]
             )

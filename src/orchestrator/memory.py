@@ -840,6 +840,7 @@ def research_brief(
                             "obligation_id",
                             "obligation_version",
                             "argument_ref",
+                            "work_order_ref",
                             "review_ref",
                             "review_text_ref",
                         )

@@ -176,7 +176,11 @@ def director_decision_schema(
         },
         "research_problem_ref": {
             **STRING,
-            "description": "Exact existing run-relative question file from input_refs, without prose or a Markdown link; empty when unused.",
+            "description": (
+                "Exact existing run-relative question file from input_refs for CONTINUE_PROBLEM. Omit when unused."
+                if standard else
+                "Exact existing run-relative question file from input_refs, without prose or a Markdown link; empty when unused."
+            ),
         },
     }
     schema = closed_object(

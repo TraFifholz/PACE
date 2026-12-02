@@ -1920,16 +1920,24 @@ def _build_file_driven_cli_instruction(
     )
     base += _search_instruction(web_search)
     if output_schema_file is not None:
-        from pace.runtime.prompts import scoped_finding_review
+        from pace.runtime.prompts import scoped_finding_review, standard_research
 
-        evidence_instruction = (
-            "Return only the fields declared in the local review schema. Put its evidence in summary "
-            "and each requested application's reason. The Host records file identities and versions. "
-            if role == "finding_verifier" and scoped_finding_review(workdir)
-            else "The schema describes machine-owned requirements, not the complete mathematical report. "
-                 "Where additionalProperties is true, include all evidence and judgment fields required by "
-                 "the task prompt even when the schema does not list them; a routing verdict alone is incomplete. "
-        )
+        if role == "finding_verifier" and scoped_finding_review(workdir):
+            evidence_instruction = (
+                "Return only the fields declared in the local review schema. Put its evidence in summary "
+                "and each requested application's reason. The Host records file identities and versions. "
+            )
+        elif role == "math_verifier_kernel" and standard_research(workdir):
+            evidence_instruction = (
+                "Give the mathematical judgment and its proof location. For reusable lemmas, use the "
+                "declared fields and record hypotheses and scope limits once in conditions. "
+            )
+        else:
+            evidence_instruction = (
+                "The schema describes machine-owned requirements, not the complete mathematical report. "
+                "Where additionalProperties is true, include all evidence and judgment fields required by "
+                "the task prompt even when the schema does not list them; a routing verdict alone is incomplete. "
+            )
         return (
             base
             + f"The current structured-output schema is at `{output_schema_file}`; this exact path is also "

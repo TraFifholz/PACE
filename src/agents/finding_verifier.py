@@ -8,6 +8,7 @@ from pace.agents.prompt_composer import render_role_task
 from pace.agents.roles import SemanticRoleSpec, run_semantic_role
 from pace.artifacts.results import FINDINGS_CATALOG_REF
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material
+from pace.contracts.research.memory import commissioned_scope_ref
 from pace.contracts.verification.decision import validate_publication
 from pace.runtime.prompts import (
     scoped_finding_review,
@@ -139,11 +140,14 @@ def _application_reading_guide(root, draft_ref, numbered):
     orders = {}
     for number, item in numbered.items():
         if order := item.get("work_order"):
-            orders.setdefault(order["ref"], []).append(str(number))
+            orders.setdefault((order["ref"], bool(commissioned_scope_ref(item))), []).append(str(number))
     lines = []
-    for ref, numbers in orders.items():
+    for (ref, commissioned), numbers in orders.items():
         if brief := read_json(root, ref).get("prompt_brief"):
-            lines.append(f"Director's work order for application(s) {', '.join(numbers)} (navigation): {brief}")
+            purpose = "commissioned scope" if commissioned else "navigation"
+            lines.append(f"Director's work order for application(s) {', '.join(numbers)} ({purpose}): {brief}")
+    if any(commissioned for _, commissioned in orders):
+        lines.append(render_prompt_template("finding_verifier/work_order_use.md", workdir=root))
     if any(not any(row.get("locator") for row in item["bindings"]) for item in numbered.values()):
         # A target-only DAG node has no section locator. Use actual headings
         # as navigation; none of them limits the first independent review.
@@ -186,7 +190,7 @@ def _verify_compact(
         {
             "application": number,
             "obligation": item["obligation_id"],
-            "scope": list(
+            "scope": [scope_ref] if (scope_ref := commissioned_scope_ref(item)) else list(
                 dict.fromkeys(
                     row["ref"] + row.get("locator", "")
                     for row in item["bindings"]
@@ -432,6 +436,7 @@ def _verify_compact(
                         )
                     },
                     "status": row["status"],
+                    **({"scope_ref": scope_ref} if (scope_ref := commissioned_scope_ref(item)) else {}),
                     "reuse_authorized": row["status"] == "APPLICABLE",
                     "review_ref": request["review_ref"],
                     "reason": row["reason"].strip(),
@@ -448,10 +453,12 @@ def _verify_compact(
             if path_has_symlink_component(workdir, review_path):
                 raise ValueError("unsafe application review path")
             summary = verdict["summary"].strip()
-            decisions = [
-                f"- **{row['obligation_id']} ({row['status']})**. {row['reason']}"
-                for row in verdict["application_checks"]
-            ]
+            decisions = []
+            for row in verdict["application_checks"]:
+                scope = row["obligation_id"]
+                if row.get("scope_ref"):
+                    scope = f"Commissioned use under {scope}"
+                decisions.append(f"- **{scope} ({row['status']})**. {row['reason']}")
             _write_text_atomic(
                 review_path,
                 "\n\n".join(["# Independent review", summary, "\n".join(decisions)])
@@ -559,11 +566,13 @@ def validate_finding_application(payload, request, workdir):
             break
         key = check.get("application_key")
         item = expected.get(key)
+        scope_ref = commissioned_scope_ref(item) if item else None
         if (
             item is None
             or key in seen
             or check.get("obligation_id") != item["obligation_id"]
             or check.get("obligation_version") != item["obligation_version"]
+            or (scope_ref and check.get("scope_ref") != scope_ref)
             or check.get("status") not in {"APPLICABLE", "NOT_ESTABLISHED", "VERIFIER_ERROR"}
             or not isinstance(check.get("reuse_authorized"), bool)
             or check["reuse_authorized"] != (check["status"] == "APPLICABLE")

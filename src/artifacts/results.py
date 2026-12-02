@@ -342,6 +342,8 @@ def _selected_application_uses(root: Path, selected: set[str], target_id: str) -
                 "application_key": app["application_key"],
                 "obligation_id": app["obligation_id"], "obligation_version": app["obligation_version"],
                 "premise_refs": app["premise_refs"], "reason": decision.get("reason", ""),
+                **({"commissioned_use": read_json(root, app["work_order_ref"])["prompt_brief"]}
+                   if app.get("work_order_ref") else {}),
             },
         })
     return uses

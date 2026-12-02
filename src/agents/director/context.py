@@ -77,6 +77,7 @@ def director_archive_refs(root: Path, *, index=None) -> tuple[str, ...]:
                 *application["premise_refs"],
                 application.get("review_ref", ""),
                 application.get("review_text_ref", ""),
+                application.get("work_order_ref", ""),
             )
         )
     refs = tuple(dict.fromkeys(ref for ref in refs if ref))
@@ -216,6 +217,8 @@ def director_decision_inputs(
         "obligation_versions": {
             key: row["version"] for key, row in index["obligations"].items()
         },
+        **({"open_obligations": {key: row["branch_id"] for key, row in index["obligations"].items()
+                                 if row["status"] == "OPEN"}} if standard else {}),
         "route": index.get("current_route", {}),
         "rci_attempts": [
             {
@@ -347,6 +350,8 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         )
         current = app["obligation_version"] == index["obligations"][ident]["version"]
         if current and app["status"] != "INVALIDATED":
+            if scope_ref := app.get("work_order_ref"):
+                archives.append(scope_ref)
             if app["status"] == "APPLICABLE":
                 expected = application_review_bindings(app)
                 review = load_application_review(root, app)
@@ -578,6 +583,15 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         route_context["review_obligation_ids"] = list(dict.fromkeys([
             *route_context["review_obligation_ids"], *(i for i, _ in decision.review_uses)
         ]))
+        # With no finer DAG claim, the commissioned inference is the scope.
+        # Freeze this before the author runs or another task revises the graph.
+        from pace.runtime.prompts import prompt_root
+
+        if (decision.agent_id in {"research", "rci"} and ids == ["target"]
+                and all(key == "target" or row["status"] != "OPEN"
+                        for key, row in index["obligations"].items())
+                and (prompt_root(root) / "finding_verifier/work_order_use.md").is_file()):
+            route_context["application_scope_ref"] = assignment_ref
     if decision.agent_id == "planner":
         route_context["target_progress"] = target_progress
         if decision.next_step_kind == "REPLAN":
@@ -663,6 +677,10 @@ def validate_research_delivery(
                     row.get("locator") for row in app["obligation_bindings"]
                 ):
                     app["work_order_digest"] = digest(frozen["work_order"])
+                    if scope_ref := frozen.get("application_scope_ref"):
+                        if scope_ref != assignment_ref:
+                            raise ValueError("local application scope belongs to another assignment")
+                        app["work_order_ref"] = scope_ref
     if (
         delta["branch_id"] != context["branch_id"]
         or delta["obligation_ids"] != context["obligation_ids"]

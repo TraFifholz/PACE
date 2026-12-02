@@ -607,14 +607,25 @@ def math_verifier_kernel_output_schema() -> dict[str, Any]:
 
 
 def _record_authorized_exports(report):
-    """Bind the implied PASS only within a lemma explicitly authorized for reuse."""
+    """Keep the exact limits of an explicitly authorized lemma in its scoped identity."""
     rows = report.get("relation_checks")
     if not isinstance(rows, list):
         return report
-    return {**report, "relation_checks": [
-        {"status": "PASS", **row} if isinstance(row, dict) and row.get("reuse_authorized") is True else row
-        for row in rows
-    ]}
+    exports = []
+    for row in rows:
+        if isinstance(row, dict) and row.get("reuse_authorized") is True:
+            row = {"status": "PASS", **row}
+            # Older replies described the scope in three places. Preserve any
+            # extra restriction before computing the canonical relation id.
+            if isinstance(row.get("conditions"), str) and row["conditions"].strip():
+                for field, label in (("permitted_uses", "Permitted uses"), ("exclusions", "Exclusions")):
+                    if field in row:
+                        value = row.pop(field)
+                        if value not in (None, "", []):
+                            detail = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+                            row["conditions"] += f"\n{label}: {detail}"
+        exports.append(row)
+    return {**report, "relation_checks": exports}
 
 
 def compact_kernel_schema(*, concise_exports=False, compare_scope=False) -> dict[str, Any]:
@@ -633,6 +644,9 @@ def compact_kernel_schema(*, concise_exports=False, compare_scope=False) -> dict
     )
     if concise_exports:
         del lemma["properties"]["status"]
+        lemma["description"] = "Use the listed fields for each explicitly authorized lemma. State its scope only once."
+        lemma["properties"]["conditions"] = {**text, "description": "Hypotheses and substantive limits on this use."}
+        lemma["properties"]["allowed_success_contract_components"]["description"] = "Identifiers of the authorized target clauses."
     lemma["required"] = list(lemma["properties"])
     fields.update(summary=text, proof_location=text, relation_checks=array_of(lemma))
     if compare_scope:

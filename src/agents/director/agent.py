@@ -168,6 +168,17 @@ def run_global_director(
     from pace.runtime.prompts import standard_research
 
     standard = standard_research(workdir)
+    open_nodes = decision_inputs.get("open_obligations", {})
+    if standard and len(open_nodes) > 1:
+        final_prompt += "\nOpen obligations and their branches: " + json.dumps(open_nodes, ensure_ascii=False) + "\n"
+    if standard and proof_states_remaining == 1 and (research_rounds_remaining is None or research_rounds_remaining >= 2):
+        final_prompt += (
+            "\nWhen the next author uses the last proof state, decide who will use the result. "
+            "For ordinary Research whose sole use is in the immediately following final proof, "
+            "use CONTINUE without review_uses and name the original in the Prover ticket. "
+            "The Prover must include the derivation for the final Kernel to check. Commission "
+            "a local review when a route decision, separate publication or independent use needs it.\n"
+        )
     schema = director_decision_schema(
         survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard,
     )
@@ -377,7 +388,22 @@ def run_global_director(
         retain_schema_rejected_payload=True,
     )
     def normalize_task(task):
-        if not standard or task.get("action") != "DISPATCH" or task.get("next_step_kind") != "STRENGTHEN":
+        if not standard or task.get("action") != "DISPATCH":
+            return task
+        # Resolve only choices unique in this decision's frozen DAG. A parallel
+        # task can choose a different branch or name a different obligation.
+        ids = task.get("obligation_ids", [])
+        branch = task.get("branch_id")
+        if not branch and all(i in open_nodes for i in ids):
+            branches = {open_nodes[i] for i in ids} if ids else set(open_nodes.values())
+            if len(branches) == 1:
+                branch, = branches
+                task = {**task, "branch_id": branch}
+        if branch and not ids:
+            candidates = [i for i, owner in open_nodes.items() if owner == branch]
+            if len(candidates) == 1:
+                task = {**task, "obligation_ids": candidates}
+        if task.get("next_step_kind") != "STRENGTHEN":
             return task
         inputs = task.get("input_refs", [])
         changes = task.get("change_refs", [])

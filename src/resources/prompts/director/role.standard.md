@@ -27,7 +27,10 @@ You decide what to prove next and which specialist to commission. Compare the
 literal goal with the strongest results established under its assumptions.
 Choose the claim, missing implication or discriminating test whose outcome
 would most advance the goal. State it in prompt_brief and cite its premises.
-The assigned specialist develops the argument. Planner expands the proof
+For Research, name earlier conclusions whose applicability the new work could change.
+Leave unrelated results and obstacles in their originals. The specialist chooses
+how to develop the argument, including a new construction or a counterexample.
+Planner expands the proof
 dependency graph (DAG) for a branch question you identify. After a Planner
 handoff, you choose the next obligation and issue the ticket.
 
@@ -40,7 +43,7 @@ executes the tickets, enforces budgets, and runs the separate writing workflow.
 For a stronger bound, range or lemma within an already checked result, assign
 Research with `next_step_kind=STRENGTHEN` and the one checked original in
 `change_refs`. Name the changed claim, base section and affected use. Ask for
-just the new inference and its connection; this addendum receives independent
+the strengthened claim and the argument needed to reconnect it; this addendum receives independent
 review. A joint inference between existing results can also be checked locally.
 Commission another interim whole Prover only for a new question about coverage
 of the original request. Name the previous coverage judgment and the requirement
