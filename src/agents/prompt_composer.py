@@ -277,7 +277,7 @@ def specialist_instructions(
         )
     if shared:
         refs.extend(("shared/transport.md", mode_ref, "shared/output/files.md"))
-        if role != "WHOLE_PROVER" or not standard_research(workdir):
+        if role not in {"WHOLE_PROVER", "DIRECTOR_LED_FRAMER"} or not standard_research(workdir):
             refs.extend(("shared/findings_identity.md", "shared/output/findings.md", "shared/output/memory.md"))
     return compose_instructions(
         workdir=workdir,
@@ -309,7 +309,10 @@ def build_specialist_assembly(
     from pace.artifacts.results import FINDINGS_INDEX_REF
     from pace.runtime.prompts import skill_index_ref
 
-    single_candidate = decision.agent_id == "prover" and standard_research(workdir)
+    single_output = standard_research(workdir) and (
+        decision.agent_id == "prover" or
+        (decision.agent_id == "framer" and (prompt_root(workdir) / "framer/task.md").is_file())
+    )
     inputs = (*decision.input_refs, *extra_inputs)
     catalog = skill_index_ref(workdir)
     discovery_only = decision.agent_id == "research" and standard_research(workdir)
@@ -323,7 +326,7 @@ def build_specialist_assembly(
             mode_ref,
             "shared/transport.md",
             "shared/output/files.md",
-            *(() if single_candidate else ("shared/findings_identity.md", "shared/output/findings.md")),
+            *(() if single_output else ("shared/findings_identity.md", "shared/output/findings.md")),
             *extra_refs,
         )
     )
@@ -345,14 +348,14 @@ def build_specialist_assembly(
         ),
         required_file_refs=(*inputs, *methods, *refs),
         prompt_seed=render_prompt_template(
-            "prover/task.md" if single_candidate else "shared/specialist_task.md",
+            f"{decision.agent_id}/task.md" if single_output else "shared/specialist_task.md",
             workdir=workdir,
             objective=decision.prompt_brief,
             output_ref=revision_ref or output_ref,
             dependency_task=extra_task if decision.agent_id == "prover" else "",
             archive=(render_prompt_template("shared/archive_task.md", workdir=workdir,
                                             archive_refs=json.dumps(frozen["archive_refs"])) if frozen else ""),
-            **({} if single_candidate else {
+            **({} if single_output else {
                 "revision_task": extra_task if revision_ref else "",
                 "delivery": delivery_task,
                 "findings_directory": Path(output_ref).parent / "findings",

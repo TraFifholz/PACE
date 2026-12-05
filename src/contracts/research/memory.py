@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from pathlib import Path, PureWindowsPath
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from pace.artifacts.workspace import is_call_path, is_rci_critic_material, path_has_symlink_component, work_ref
 from pace.runtime.schema import STRING, STRING_LIST, array_of, closed_object, validate_json_instance
@@ -345,9 +345,49 @@ def _route_field_errors(root: Path, data) -> list[dict]:
     return errors + _reference_field_errors(root, data)
 
 
+def prepare_outcomes(root: Path, ref: str, known: dict) -> dict:
+    """Register only the optional outcome graph. A brief alone changes no route."""
+    path = public_file(root, ref)
+    try:
+        brief = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(brief, dict) or "outcomes" not in brief:
+            return {}
+        outcomes = brief["outcomes"]
+        if not isinstance(outcomes, list):
+            raise ValueError("outcomes must be a list")
+        rows = []
+        for item in outcomes:
+            if not isinstance(item, dict):
+                raise ValueError("each outcome needs an id and completion_target")
+            ident = item.get("id")
+            if not isinstance(ident, str) or not ident.strip() or ident != ident.strip() or ident in known:
+                raise ValueError(f"expected a new outcome id, got {ident!r}")
+            if not isinstance(item.get("completion_target"), str) or not item["completion_target"].strip():
+                raise ValueError(f"{ident} needs a completion_target")
+            needs = identifiers(item.get("requires", []), f"{ident}.requires")
+            if any(i == "target" or (i in known and known[i]["kind"] != "TARGET_REQUIRED") for i in needs):
+                raise ValueError(f"{ident} can require only other outcomes")
+            locator = "#" + quote(ident, safe="")
+            rows.append({
+                "id": ident, "kind": "TARGET_REQUIRED", "branch_id": f"b-{ident}",
+                "parent_ids": ["target"], "premise_groups": [needs] if needs else [],
+                "statement_ref": ref, "scope_ref": ref,
+                "statement_locator": locator, "scope_locator": locator,
+            })
+        data = {"schema_version": ROUTE_VERSION, "change_ref": ref, "obligations": rows}
+        graph = _prepare_route(root, ref, known, data, scoped_versions=True)
+        return {"outcomes": graph["obligations"]}
+    except ValueError as exc:
+        # Keep the original brief readable. Never publish part of a malformed graph.
+        return {"framing_warning": f"Outcome DAG skipped for {ref}: {exc}"}
+
+
 def prepare_route(root: Path, ref: str, known: dict, *, scoped_versions: bool = False) -> dict:
     """Bind proposed relations; parent edges do not grant implication authority."""
-    data = read_json(root, ref)
+    return _prepare_route(root, ref, known, read_json(root, ref), scoped_versions=scoped_versions)
+
+
+def _prepare_route(root: Path, ref: str, known: dict, data: dict, *, scoped_versions: bool) -> dict:
     errors = _route_field_errors(root, data)
     if errors:
         raise ValueError("Invalid Planner fields: " + json.dumps(errors, ensure_ascii=False))

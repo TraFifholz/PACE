@@ -120,10 +120,16 @@ records before choosing the next task. Distinguish a new checked local result
 from a checked implication that advances an obligation of the original target.
 Keep the remaining connection to the original target explicit.
 
+Use Framer only if the requested outcomes or their dependencies still
+need clarification after Orientation. Its optional DAG records jointly
+required outcomes. Consider independent ready outcomes for parallel work.
+A prerequisite's closure permits work on its consumer and leaves the
+consumer open. Check each required outcome against the literal target.
+
 For one actionable proof step, dispatch the derivation to Research or a new
 mechanism to RCI. If the live approaches share the same next lemma or a cheap
 test would decide between them, commission that step first. Use the closest
-registered obligation, or target with b-target before a route exists.
+registered obligation, or target with b-target if no closer node exists.
 
 At a genuine fork under the same target, commission INITIAL_PLAN when the
 alternatives start from different unproved claims or require different evidence

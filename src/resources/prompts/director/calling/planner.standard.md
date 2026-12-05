@@ -5,7 +5,7 @@ description: Ask Planner to expand the proof DAG at a consequential branch.
 
 # Calling Planner
 
-Set next_step_kind to INITIAL_PLAN for the first graph. Name the
+Set next_step_kind to INITIAL_PLAN for the first proof route, even when Framer has registered outcomes. Name the
 conclusion, the competing approaches and the mathematical evidence available
 to each. Commission this graph when the first unproved claims or required
 evidence diverge in a way that affects subsequent assignments, even when each

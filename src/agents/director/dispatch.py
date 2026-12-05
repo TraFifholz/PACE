@@ -357,7 +357,7 @@ def run_specialist(
         )
         relations_ref = str(Path(requested_ref).with_name("route_relations.json"))
         defaults = {"route_ref": requested_ref, "branch_id": frozen["branch_id"]} if standard_research(root) else {}
-        if defaults and base_ref:
+        if defaults:
             from pace.orchestrator.memory import RESEARCH_INDEX_REF
 
             snapshot = next((b for b in frozen["bindings"] if b.get("source_ref") == RESEARCH_INDEX_REF), None)

@@ -2,6 +2,10 @@
 
 Write `{{folder}}/route_relations.json`. The Host fills schema_version (`route_relations/v1`) and change_ref (this Planner manuscript). The Director's change_refs are the evidence for the work order. Write {"obligations":[]} when the graph needs no structural change.
 
+The first proof plan may already have required outcomes from Framer. Reuse
+their IDs and scoped statements. Expand competing routes beneath the relevant
+outcome. Retain its necessary outcome prerequisites in each alternative.
+
 Give each new or redefined claim a stable id and kind (TARGET_REQUIRED or ROUTE_SUFFICIENT). Use parent_ids for the intended goals, including target for top-level claims. Use premise_groups for proposed proof dependencies. For example, [["L","A"],["L","B"]] proposes that L with A, or L with B, suffices for the same scoped claim. Use one group for requirements needed together and [] for a leaf. Parent IDs and members of each group name distinct existing or simultaneously declared nodes.
 
 The defaults for branch_id and statement_ref are the assigned branch and this manuscript. When scope_ref is omitted it uses the statement file and, unless separately specified, its locator. Supply the original source fields for definitions retained from an earlier route. Use plain file paths and separate statement_locator or scope_locator fields for exact #anchors.

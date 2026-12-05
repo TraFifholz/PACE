@@ -415,6 +415,11 @@ def _apply_research_commit(index, record, commit_ref):
     from pace.contracts.research.memory import application_review_identity
 
     payload = record["payload"]
+    # Outcome nodes share the proof index but never replace a Planner manuscript.
+    for row in payload.get("outcomes", ()):
+        index["obligations"][row["id"]] = row
+    if "framing_warning" in payload:
+        index.setdefault("framing_warnings", {})[record["result_ref"]] = payload["framing_warning"]
     if "route" in payload:
         for row in payload["route"]["obligations"]:
             old = index["obligations"].get(row["id"])

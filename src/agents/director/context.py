@@ -108,6 +108,7 @@ def director_decision_inputs(
         )
     )
     standard = standard_research(root)
+    framing_warning = ""
     previous_whole_review = {}
     survey_reports = []
     current_surveys = []
@@ -115,6 +116,13 @@ def director_decision_inputs(
         if Path(ref).name != "agent_result.json":
             continue
         result = read_json(root, ref)
+        if standard and result.get("agent_id") == "framer" and result.get("status") == "SUCCEEDED":
+            if ref in required:
+                expand = True
+                required.append(result["deliverable_ref"])
+                framing_warning = index.get("framing_warnings", {}).get(ref, "")
+            else:
+                archives.append(result["deliverable_ref"])
         if (
             focused
             and ref in required
@@ -186,6 +194,8 @@ def director_decision_inputs(
         for p in (root / work_ref(root)).glob("*/agent_result.json")
     )
     brief = research_brief(root, focused=focused, expand=expand, recent_refs=input_refs, index=index)
+    if framing_warning:
+        brief += "\n" + framing_warning
     if standard and (root / FINDINGS_STATE_REF).is_file():
         # An independently reviewed supplement can change the next task before a
         # cumulative edition exists. Its receipt alone defines the scope of reuse.
@@ -515,7 +525,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         _, target_progress = research_progress(index, scoped_evidence=scope_aware_dispatch(root))
         if target_progress["last_change_ref"]:
             archives.append(target_progress["last_change_ref"])
-        if standard and route:
+        if standard and (route or len(index["obligations"]) > 1):
             # The latest relations file is a delta, possibly empty. Pin the
             # cumulative graph and its statement sources for lookup by node ID.
             archives.append(RESEARCH_INDEX_REF)
@@ -666,6 +676,10 @@ def validate_research_delivery(
 
     frozen = read_json(root, context["route_context"]["ref"])
     obligations.update({row["id"]: row for row in frozen["obligations"]})
+    if result["agent_id"] == "framer" and standard_research(root):
+        from pace.contracts.research.memory import prepare_outcomes
+
+        return prepare_outcomes(root, result["deliverable_ref"], index["obligations"])
     payload = {}
     if result["agent_id"] == "planner":
         ref = str(folder / "route_relations.json")
