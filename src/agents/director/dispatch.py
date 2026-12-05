@@ -316,20 +316,6 @@ def run_specialist(
                     raise ValueError(
                         "materialized Planner route differs from its saved revision"
                     )
-                relations = destination.with_name("route_relations.json")
-                if (
-                    frozen
-                    and not relations.exists()
-                    and json.loads(patch.read_text()).get("relations_unchanged") is True
-                ):
-                    _write_json_atomic(
-                        relations,
-                        {
-                            "schema_version": "route_relations/v1",
-                            "change_ref": requested_ref,
-                            "obligations": [],
-                        },
-                    )
                 metadata["revision_base_ref"] = base_ref
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 return _commit_failure_result(
@@ -361,7 +347,8 @@ def run_specialist(
     if memory_enabled and (saved_revision is not None or not author_delivery.is_file()):
         _write_json_atomic(
             author_delivery,
-            {"handle": asdict(handle), "manuscript": memory_binding(root, requested_ref)},
+            {"handle": asdict(handle), "manuscript": memory_binding(root, requested_ref),
+             **({"revision": saved_revision} if saved_revision else {})},
         )
     if normalized_agent == "planner" and frozen:
         result_stub = {"agent_id": normalized_agent, "deliverable_ref": requested_ref}
@@ -370,11 +357,27 @@ def run_specialist(
         )
         relations_ref = str(Path(requested_ref).with_name("route_relations.json"))
         defaults = {"route_ref": requested_ref, "branch_id": frozen["branch_id"]} if standard_research(root) else {}
-        try:
+        if defaults and base_ref:
+            from pace.orchestrator.memory import RESEARCH_INDEX_REF
+
+            snapshot = next((b for b in frozen["bindings"] if b.get("source_ref") == RESEARCH_INDEX_REF), None)
+            if snapshot:
+                defaults["registered"] = read_json(root, snapshot["ref"])["obligations"]
+
+        def validate_relations():
+            if not (root / relations_ref).is_file() and metadata.get("revision_base_ref"):
+                flag = json.loads(patch.read_text()).get("relations_unchanged", False)
+                if flag is True or (defaults and flag == "true"):
+                    _write_json_atomic(root / relations_ref, {
+                        "schema_version": "route_relations/v1", "change_ref": requested_ref, "obligations": [],
+                    })
+                elif flag is not False and not (defaults and flag == "false"):
+                    raise ValueError("/relations_unchanged: expected a Boolean. Supply route_relations.json with the intended obligations.")
             repair_route_references(root, relations_ref, **defaults)
-            validate_research_delivery(
-                root, result_stub, assignment_ref
-            )
+            validate_research_delivery(root, result_stub, assignment_ref)
+
+        try:
+            validate_relations()
         except (ValueError, OSError, KeyError, TypeError) as exc:
             # One bounded correction of sidecars; never repeat the mathematical author.
             repair_refs = [relations_ref]
@@ -417,10 +420,7 @@ def run_specialist(
                 check_binding(
                     root, json.loads(author_delivery.read_text())["manuscript"]
                 )
-                repair_route_references(root, relations_ref, **defaults)
-                validate_research_delivery(
-                    root, result_stub, assignment_ref
-                )
+                validate_relations()
             except (ValueError, OSError, KeyError, TypeError) as repair_error:
                 return _commit_failure_result(
                     root,

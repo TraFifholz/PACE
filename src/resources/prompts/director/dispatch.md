@@ -197,14 +197,13 @@ records before choosing the next task. Distinguish a new checked local result
 from a checked implication that advances an obligation of the original target.
 Keep the remaining connection to the original target explicit.
 
-Dispatch the next bounded mathematical task directly when it is clear. Use the
+Once the next bounded mathematical task is selected, dispatch it directly. Use the
 closest existing obligation, or target with b-target, and describe a temporary
 subproblem in prompt_brief. The absence of a route or a local obligation ID does
 not require Planner. Use the [Planner calling guide](calling/planner.md) for
-its role in route decisions. For REPLAN cite the changed evidence and state
-the affected dependency. If you can name a concrete next test, dispatch it.
-When the available arguments identify what a complete proof must assemble, send
-that work directly to Prover. Keep provisional results and their assumptions
+its role in route decisions. For a route update cite the changed evidence and state
+the affected dependency.
+When the available arguments cover the literal request, use the Prover calling guide for whole-target assembly. Keep provisional results and their assumptions
 available for exploration and assembly. Closing a formal obligation still
 requires independently accepted evidence.
 

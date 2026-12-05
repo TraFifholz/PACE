@@ -34,10 +34,26 @@ def _read_state(path: Path, default: dict) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def finding_entries(workdir: Path) -> list[dict]:
+def finding_entries(workdir: Path, *, require_document: bool = True) -> list[dict]:
     root = Path(workdir)
     state = _read_state(root / FINDINGS_STATE_REF, {"entries": []})
+    if not require_document:
+        # Identities are committed before their readable projections are written.
+        return state["entries"]
     return [row for row in state["entries"] if (root / row["ref"]).is_file()]
+
+
+def publication_archive_refs(root: Path, entries: Iterable[dict] | None = None) -> list[str]:
+    """Readable catalogue and checked sources for comparing publication identities."""
+    if entries is None:
+        entries = finding_entries(root, require_document=False)
+    refs = (
+        FINDINGS_INDEX_REF, FINDINGS_CATALOG_REF, FINDINGS_ARCHIVE_REF,
+        *(row[key] for row in entries for key in ("ref", "source_ref", "verification_ref")),
+    )
+    return list(dict.fromkeys(
+        ref for ref in refs if (root / ref).is_file() and not is_rci_critic_material(ref)
+    ))
 
 
 def committed_round_reading_refs(root: Path, result_ref: str) -> tuple[str, ...]:

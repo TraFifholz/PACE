@@ -17,6 +17,7 @@ from pace.artifacts.results import (
     cited_manuscripts,
     committed_finding_refs,
     finding_entries,
+    publication_archive_refs,
     relocate_links,
 )
 from pace.artifacts.workspace import (
@@ -258,25 +259,6 @@ def _sibling_evidence(root, argument, target_id):
     return refs, checked
 
 
-def _publication_archive(root: Path) -> list[str]:
-    return list(
-        dict.fromkeys(
-            ref
-            for ref in (
-                FINDINGS_INDEX_REF,
-                FINDINGS_CATALOG_REF,
-                FINDINGS_ARCHIVE_REF,
-                *(
-                    row[key]
-                    for row in finding_entries(root)
-                    for key in ("ref", "source_ref", "verification_ref")
-                ),
-            )
-            if (root / ref).is_file() and not is_rci_critic_material(ref)
-        )
-    )
-
-
 def check_stage_findings(
     *,
     llm: Any,
@@ -455,7 +437,7 @@ def _check_finding(
                         "bindings": [binding(root, ref) for ref in refs],
                         "archive_refs": joint_request["archive_refs"]
                         if "archive_refs" in joint_request
-                        else _publication_archive(root),
+                        else publication_archive_refs(root),
                     },
                 )
             request = json.loads(request_path.read_text())
@@ -782,7 +764,7 @@ def _check_application_group(
         compact = standard_workflow(root)
         if compact:
             request["compact_review"] = True
-            request["archive_refs"] = _publication_archive(root) if publication else []
+            request["archive_refs"] = publication_archive_refs(root) if publication else []
             if scoped_finding_review(root):
                 for item, app in zip(request["applications"], pending, strict=True):
                     order = str(Path(app["result_ref"]).parent / "assignment/task.json")

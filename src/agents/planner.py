@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from pace.agents.prompt_composer import (
     delivery_instruction,
     specialist_instructions,
 )
-from pace.runtime.prompts import render_prompt_template, standard_research
+from pace.runtime.prompts import render_prompt_template, scope_aware_dispatch, standard_research
 
 
 def build_instructions(
@@ -38,7 +39,11 @@ def build_prompt(
 
     frozen = task_context(workdir, output_ref)
     base = read_json(workdir, frozen["route_context"]["ref"])["route"].get("ref", "") if frozen else ""
-    if decision.prompt_brief.startswith("REVISE_ROUTE") and base:
+    # Frozen older work orders encoded the kind of REPLAN in their prose.
+    scoped = scope_aware_dispatch(workdir)
+    local_revision = (decision.next_step_kind == "REVISE_ROUTE" if scoped
+                      else decision.prompt_brief.startswith("REVISE_ROUTE"))
+    if local_revision and base:
         extra_inputs = (base,)
         revision_ref = str(Path(output_ref).parent / "revision.json")
         extra_task = render_prompt_template(
@@ -47,6 +52,9 @@ def build_prompt(
             base_ref=base,
             patch_ref=revision_ref,
         )
+    delivery = build_delivery_instructions(workdir, output_ref, frozen, revision=bool(revision_ref))
+    if scoped:
+        delivery += f"\nAssigned DAG operation: {decision.next_step_kind}."
     return build_specialist_assembly(
         frozen=frozen,
         workdir=workdir,
@@ -57,9 +65,7 @@ def build_prompt(
         role_ref="planner/role.md",
         extra_inputs=extra_inputs,
         extra_task=extra_task,
-        delivery_task=build_delivery_instructions(
-            workdir, output_ref, frozen, revision=bool(revision_ref)
-        ),
+        delivery_task=delivery,
         revision_ref=revision_ref,
     )
 
@@ -69,8 +75,6 @@ def build_delivery_instructions(
     workdir: Path, output_ref: str, frozen: dict, *, revision: bool = False
 ) -> str:
     common = delivery_instruction(workdir, frozen, with_reporter=False)
-    import json
-
     if not frozen:
         return common
     if revision:
@@ -80,6 +84,18 @@ def build_delivery_instructions(
             "the empty relation update, and you can skip the following file instruction.\n"
         )
     if standard_research(workdir):
+        from pace.contracts.research.memory import (
+            ROUTE_CLAIM_FIELDS, ROUTE_OBLIGATION_SCHEMA, ROUTE_RELATIONS_SCHEMA, ROUTE_SOURCE_FIELDS,
+        )
+
+        optional = [key for key in ROUTE_OBLIGATION_SCHEMA["properties"]
+                    if key not in ROUTE_OBLIGATION_SCHEMA["required"]]
+        common += (
+            "\n\nroute_relations.json accepts " + ", ".join(ROUTE_RELATIONS_SCHEMA["properties"]) + ". "
+            "For a new or redefined obligation write " + ", ".join(ROUTE_CLAIM_FIELDS) + ". "
+            "The Host can fill " + ", ".join(ROUTE_SOURCE_FIELDS) + ". "
+            "The optional node fields are " + ", ".join(optional) + "."
+        )
         return render_prompt_template(
             "planner/relations.md", workdir=workdir, common=common, folder=Path(output_ref).parent
         )

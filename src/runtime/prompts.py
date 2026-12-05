@@ -40,6 +40,11 @@ def rci_local_handoff_template(workdir: Path) -> str | None:
     return ref if standard_research(workdir) and (prompt_root(workdir) / ref).is_file() else None
 
 
+def scope_aware_dispatch(workdir: Path) -> bool:
+    """Use the dispatch contract installed with this research turn."""
+    return standard_research(workdir) and (prompt_root(workdir) / "director/interim_assembly.md").is_file()
+
+
 def scoped_finding_review(workdir: Path) -> bool:
     """Select the local review contract shipped in this research turn's snapshot."""
     return standard_research(workdir) and (prompt_root(workdir) / "finding_verifier/scoped_review.md").is_file()

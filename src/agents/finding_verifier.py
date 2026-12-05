@@ -6,7 +6,11 @@ from typing import Any
 
 from pace.agents.prompt_composer import render_role_task
 from pace.agents.roles import SemanticRoleSpec, run_semantic_role
-from pace.artifacts.results import FINDINGS_CATALOG_REF
+from pace.artifacts.results import (
+    FINDINGS_CATALOG_REF,
+    finding_entries,
+    publication_archive_refs,
+)
 from pace.artifacts.workspace import _write_text_atomic, is_rci_critic_material
 from pace.contracts.research.memory import commissioned_scope_ref
 from pace.contracts.verification.decision import validate_publication
@@ -219,8 +223,6 @@ def _verify_compact(
     base = json.loads(context.read_text()).get("strengthening_base") if checked and context.is_file() else None
     addendum = base is not None and base["source"]["ref"] in checked
     if addendum:
-        from pace.artifacts.results import finding_entries
-
         update_ref = next((entry["ref"] for entry in finding_entries(workdir)
                            if entry["source_ref"] == base["source"]["ref"]
                            and entry["verification_ref"] == base["receipt"]["ref"]), None)
@@ -251,12 +253,27 @@ def _verify_compact(
             task += f"\nOriginal receipt for its exact conditions (on demand): `{prior_ref}`."
     if scoped and publication:
         task += "\n" + render_prompt_template("kernel/publication.md", workdir=workdir)
-    if publication and archive_refs:
-        task += (
-            "\nFor publication, read the current findings catalogue to compare this manuscript "
-            "with existing results. Open related checked originals and archived versions as "
-            "needed to decide CREATE, UPDATE or NONE."
-        )
+    current_finding_refs = None
+    if publication:
+        # Placement uses the current ledger, including when a frozen request is resumed.
+        entries = finding_entries(workdir, require_document=False)
+        current_finding_refs = {row["ref"] for row in entries}
+        if not entries:
+            task += (
+                "\nThe Host confirms that the current findings catalogue is empty. "
+                "The catalogue comparison is complete. Choose CREATE for a distinct, "
+                "independently useful proved result with authorized reuse, or NONE."
+            )
+        else:
+            comparison = publication_archive_refs(workdir, entries)
+            archive_refs = tuple(dict.fromkeys((*archive_refs, *comparison)))
+            if FINDINGS_CATALOG_REF in comparison and current_finding_refs.issubset(comparison):
+                task += f"\nCompare this submission with the current catalogue at `{FINDINGS_CATALOG_REF}`. "
+            else:
+                task += "\nCurrent catalogue entries with their originals and reviews\n"
+                for row in entries:
+                    task += f"- `{row['ref']}` — original `{row['source_ref']}`, review `{row['verification_ref']}`\n"
+            task += "Consult related checked originals as needed. UPDATE requires the exact current finding_ref."
     if checked:
         scope_files = {
             row["ref"]
@@ -332,6 +349,8 @@ def _verify_compact(
         schema["properties"]["publication"]["properties"]["action"]["enum"] = ["NONE"]
     else:
         schema["required"].append("publication")
+        if publication and not current_finding_refs:
+            schema["properties"]["publication"]["properties"]["action"]["enum"] = ["CREATE", "NONE"]
     schema["properties"].pop("application_checks")
     if numbered:
         schema["properties"]["application_checks"] = array_of(
@@ -367,7 +386,8 @@ def _verify_compact(
         errors = _validate_finding_receipt(
             {"publication": {"action": "NONE"}, **payload}
             if host_publication
-            else payload
+            else payload,
+            current_finding_refs=current_finding_refs,
         )
         checks = payload.get("application_checks", [])
         publication_decision = _as_dict(payload.get("publication"))
@@ -652,8 +672,8 @@ def _normalize_finding_publication(payload):
     return payload
 
 
-def _validate_finding_receipt(payload):
-    diagnostics = validate_publication(payload)
+def _validate_finding_receipt(payload, *, current_finding_refs=None):
+    diagnostics = validate_publication(payload, current_finding_refs=current_finding_refs)
     if (
         payload.get("stage_status") == "PASS"
         and payload.get("reuse_authorized") is not True

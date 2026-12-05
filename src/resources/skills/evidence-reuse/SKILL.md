@@ -16,7 +16,7 @@ to retrieve hidden history.
 ## Procedure
 
 1. Separate the old mathematical statement from its previous use in a route.
-2. Match objects, quantifiers, parameter dependencies, region, and conclusion.
+2. Match objects, quantifier order, region and conclusion. For a resource bound, check who observes the output, what is charged and which parameters may depend on the budget.
 3. Prove every old hypothesis in the new setting, or mark the failed bridge.
 4. Derive the consumer's required relation from the old conclusion. Preserve
    the direction of implications and identify the exact object being reused.

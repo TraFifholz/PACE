@@ -1,15 +1,19 @@
 # Calling Prover
 
-Commission a complete manuscript for a whole-target verdict or final delivery.
-Before another assembly, suppose the new local inference is valid. Which requirement
-of the original problem would now need a fresh coverage judgment? Consider the
-claimed objects, quantifiers, assumptions, outputs and remaining open cases.
-If a requirement needs reassessment, use REASSESS, give the previous judgment and
-the disputed requirement in rationale, and cite the changed evidence in change_refs.
+Use the whole-target decision in the Director task for the first interim
+manuscript and for later ones. With proof budget left, keep a known uncovered
+case, a scope comparison, or a proposed connection in a local work order.
+Identify the strongest conclusion presently supported and what the next proof
+could change about its assumptions, rate, domain or output. A matching pair
+of bounds needs the same model, quantifiers and parameter range.
 
-If the remaining question is whether a local inference holds, send that inference
-and its affected downstream claims to Research. For example, check an endpoint
-lemma locally. Reassess the whole answer when the endpoint changes whether the
-combined branches cover the requested interval. For final assembly within the
-previously reviewed scope use CONTINUE. Preserve the checked conditions and open
-requirements in the delivered manuscript.
+Use COMPLETE_TARGET with the evidence that plausibly covers the last original
+requirement, or REASSESS when the combined coverage of several routes raises
+a new whole-target question that changes the next decision. Name that question
+in rationale and cite the decisive originals in change_refs. A second review
+needs evidence that changes the earlier verdict's scope.
+
+At the final budget boundary use CONTINUE to assemble new material and identify
+the remaining open cases. Include derivations whose first independent check
+is the final Kernel. An accepted candidate can be delivered directly if its
+scope and evidence still cover the intended final delivery.

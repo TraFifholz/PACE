@@ -312,7 +312,10 @@ def build_specialist_assembly(
     single_candidate = decision.agent_id == "prover" and standard_research(workdir)
     inputs = (*decision.input_refs, *extra_inputs)
     catalog = skill_index_ref(workdir)
-    methods = (catalog,) if catalog else ()
+    discovery_only = decision.agent_id == "research" and standard_research(workdir)
+    methods = (catalog,) if catalog and not discovery_only else ()
+    if discovery_only and catalog:
+        inputs = tuple(ref for ref in inputs if ref != catalog)
     refs = tuple(
         work_ref(workdir, "resources/prompts/" + ref)
         for ref in (
@@ -372,6 +375,8 @@ def append_skill_catalog(prompt: str, *, workdir: Path, on_demand: bool = False)
     if ref is None:
         return prompt
     if on_demand:
+        if ref in prompt:
+            return prompt  # The frozen task already lists the catalog for lookup.
         return f"{prompt.rstrip()}\n\nMethod catalog (consult for a specific technique): `{ref}`."
     catalog = (Path(workdir) / ref).read_text(encoding="utf-8").strip()
     return render_prompt_template(

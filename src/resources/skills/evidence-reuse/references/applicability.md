@@ -14,6 +14,16 @@ application. For example, \(C=C(d,R)\) cannot become a universal constant by
 renaming it. Likewise, a bound on some admissible subgradient cannot be assigned
 to the particular subgradient selected by a later optimality condition.
 
+For example, a lower bound for an output computed from one observer's history
+can be transferred to an estimator reading all histories only if the argument
+also controls that larger information set. A deterministic cap on work implies
+the same upper bound in expectation; a bound on the mean alone permits rare
+expensive runs. To use a hard-cap lower bound for expected work, prove the
+needed truncation and account for its effect on success. Finally,
+“for every fixed budget there exists a hard dimension” allows the dimension
+to depend on that budget. Fixing the dimension first and choosing a budget
+that depends on it calls for a different argument.
+
 Check the provenance separately: which statement version was reviewed, under
 which assumptions, with which unresolved obligations? Use the exact artifact,
 not a recollection in a summary. This review provides a scoped premise for the

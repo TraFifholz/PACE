@@ -687,7 +687,7 @@ def refresh_application_memory(root: Path) -> None:
     _write_json_atomic(root / RESEARCH_INDEX_REF, index)
 
 
-def research_progress(index: dict) -> tuple[dict, dict]:
+def research_progress(index: dict, *, scoped_evidence: bool = False) -> tuple[dict, dict]:
     """Count mathematical attempts since progress at each scope, from committed data."""
     obligations = index["obligations"]
     changes = index.get("dependency_changes", {})
@@ -730,9 +730,16 @@ def research_progress(index: dict) -> tuple[dict, dict]:
         gains = {}
         for app in approved.get(attempt["result_ref"], ()):
             ident = app["obligation_id"]
-            if ident not in direct or ident in credited:
+            # A second argument can improve the range or bound for the same
+            # literal obligation. Replaying the same checked use counts once.
+            key = ident
+            if scoped_evidence:
+                key = (ident, app["obligation_version"],
+                       app.get("argument", {}).get("sha256") or app["argument_ref"],
+                       app.get("work_order_ref", ""))
+            if ident not in direct or key in credited:
                 continue
-            credited.add(ident)
+            credited.add(key)
             gains[ident] = app["argument_ref"]
             for parent in current:
                 used = any(
@@ -763,76 +770,156 @@ def research_progress(index: dict) -> tuple[dict, dict]:
     }
 
 
+def _obligation_brief(row: dict, obligations: dict, *, show_routes: bool) -> dict:
+    summary = {
+        key: row[key] for key in (
+            "id", "version", "kind", "branch_id", "status",
+            "statement_ref", "statement_locator", "parent_ids",
+        ) if key in row
+    }
+    if not show_routes:
+        return summary
+    if row.get("scope_ref") and row["scope_ref"] != row["statement_ref"]:
+        summary["scope_ref"] = row["scope_ref"]
+    if row.get("scope_locator") and (
+        "scope_ref" in summary or row["scope_locator"] != row.get("statement_locator")
+    ):
+        summary["scope_locator"] = row["scope_locator"]
+    groups = row.get("premise_groups", [])
+    if row["status"] == "OPEN" and groups:
+        def by_status(ids):
+            result = {}
+            for ident in ids:
+                result.setdefault(obligations[ident]["status"], []).append(ident)
+            return result
+
+        # Factor only premises common to every alternative. Preserve group order
+        # so an empty remainder still denotes a route through the shared premises.
+        shared = set(groups[0]).intersection(*groups[1:]) if len(groups) > 1 else set()
+        premises = {}
+        if shared:
+            premises["shared"] = by_status(i for i in groups[0] if i in shared)
+        premises["one_of"] = [by_status(i for i in group if i not in shared) for group in groups]
+        summary["route_premises"] = premises
+    return summary
+
+
 def research_brief(
     root: Path, *, focused=False, expand=False, recent_refs=(), index=None
 ) -> str:
     """Compact selection prompt; detailed manuscripts remain referenced on demand."""
     from pace.contracts.research.memory import enabled, read_json
+    from pace.runtime.prompts import scope_aware_dispatch, standard_research
 
     if not enabled(root):
         return ""
     if index is None:
         index = read_json(root, RESEARCH_INDEX_REF)
-    counts, target_progress = research_progress(index)
+    scoped = scope_aware_dispatch(root)
+    counts, target_progress = research_progress(index, scoped_evidence=scoped)
+    show_routes = standard_research(root)
     obligations = index["obligations"]
     attempts = index["attempts"][-6:]
     if (
         focused
         and not expand
-        and target_progress["attempts_without_target_progress"] < 3
+        and (scoped or target_progress["attempts_without_target_progress"] < 3)
     ):
         recent = set(recent_refs)
         attempts = [
             a for a in index["attempts"] if a["result_ref"] in recent
         ] or attempts[-1:]
-        active = {"target", *(i for a in attempts for i in a["obligation_ids"])}
+        assigned = {i for a in attempts for i in a["obligation_ids"]}
+        active = {"target", *assigned}
         for ident in tuple(active):
             row = obligations.get(ident, {})
             active.update(row.get("parent_ids", ()))
-            active.update(i for group in row.get("premise_groups", ()) for i in group)
+        if show_routes:
+            # A ticket on one route must leave competing prerequisites visible.
+            # Parent links describe intent; a consumer can also cite a premise
+            # without being listed as its parent. A root-only ticket has no focus.
+            root_only = active == {"target"}
+            consumers = {
+                ident for ident, row in obligations.items() if row["status"] == "OPEN"
+                and (
+                    (root_only and "target" in row.get("parent_ids", ()))
+                    or any(not active.isdisjoint(group) for group in row.get("premise_groups", ()))
+                )
+            }
+            active.update(consumers)
+        sources = active.copy() if show_routes else {"target", *assigned}
+        for ident in sources:
+            row = obligations.get(ident, {})
+            if not show_routes or row.get("status") == "OPEN":
+                active.update(i for group in row.get("premise_groups", ()) for i in group)
         obligations = {i: row for i, row in obligations.items() if i in active}
+    # Expose independent work even while the brief focuses on a different
+    # subgraph. Closed prerequisites establish readiness to try, not the claim.
+    ready = []
+    checked_sources = {}
+    if scoped:
+        ready = [
+            node["id"] for node in index["obligations"].values()
+            if node["id"] != "target" and node["status"] == "OPEN" and (
+                not node["premise_groups"] or any(
+                    all(index["obligations"][i]["status"] == "CLOSED" for i in group)
+                    for group in node["premise_groups"]
+                )
+            )
+        ]
+        # Include the statement and scope anchors of a ready sibling outside
+        # the current subgraph, so selecting it needs no scan of the archive.
+        obligations = {**obligations, **{i: index["obligations"][i] for i in ready if i not in obligations}}
+        for app in index["applications"].values():
+            arg = app.get("argument", {})
+            if (app["status"] == "APPLICABLE" and arg.get("sha256") and app.get("review_ref")
+                    and app["obligation_version"] == index["obligations"][app["obligation_id"]]["version"]):
+                checked_sources.setdefault((arg["ref"], arg["sha256"]), []).append(app)
+
+    def brief_node(row):
+        summary = _obligation_brief(row, index["obligations"], show_routes=show_routes)
+        if scoped and row["status"] == "OPEN":
+            # The same immutable original can define a later Planner node.
+            # Link the actual reviewed use without transferring its authority.
+            uses = dict.fromkeys(
+                (app["review_ref"], app["obligation_id"])
+                for binding in row.get("bindings", ())
+                for app in checked_sources.get((binding["ref"], binding["sha256"]), ())
+                if app["obligation_id"] != row["id"]
+            )
+            if uses:
+                summary["related_checked_uses"] = [
+                    {"review_ref": ref, "obligation_id": ident} for ref, ident in uses
+                ]
+        return summary
+
     # When recent work circles one obstacle, surface the latest original from
     # each other recorded question or branch. The Director decides its merit.
     alternatives = []
-    if focused and target_progress["attempts_without_target_progress"] >= 3:
-        from pace.runtime.prompts import standard_research
-
-        if standard_research(root):
-            recent = {a["result_ref"] for a in attempts}
-            represented = set()
-            for earlier in reversed(index["attempts"]):
-                key = (earlier["branch_id"], tuple(sorted(earlier["obligation_ids"])),
-                       earlier.get("research_problem_ref", ""))
-                if key in represented:
-                    continue
-                represented.add(key)
-                if earlier["result_ref"] not in recent:
-                    alternatives.append({
-                        "obligation_ids": earlier["obligation_ids"],
-                        "result_ref": earlier["result_ref"],
-                        "attempt": earlier["attempt"],
-                    })
+    if focused and show_routes and target_progress["attempts_without_target_progress"] >= 3:
+        recent = {a["result_ref"] for a in attempts}
+        represented = set()
+        for earlier in reversed(index["attempts"]):
+            key = (earlier["branch_id"], tuple(sorted(earlier["obligation_ids"])),
+                   earlier.get("research_problem_ref", ""))
+            if key in represented:
+                continue
+            represented.add(key)
+            if earlier["result_ref"] not in recent and (not scoped or any(
+                index["obligations"][i]["status"] == "OPEN" for i in earlier["obligation_ids"]
+                if i in index["obligations"]
+            )):
+                alternatives.append({
+                    "obligation_ids": earlier["obligation_ids"],
+                    "result_ref": earlier["result_ref"],
+                    "attempt": earlier["attempt"],
+                })
     return (
         "\nResearch memory (SEARCH_CONTEXT_ONLY; read bound evidence before reuse):\n"
         + json.dumps(
             {
-                "obligations": [
-                    {
-                        k: o[k]
-                        for k in (
-                            "id",
-                            "version",
-                            "kind",
-                            "branch_id",
-                            "status",
-                            "statement_ref",
-                            "statement_locator",
-                            "parent_ids",
-                        )
-                        if k in o
-                    }
-                    for o in obligations.values()
-                ],
+                "obligations": [brief_node(o) for o in obligations.values()],
+                **({"ready_from_recorded_premises": ready} if scoped else {}),
                 "applicable_evidence": [
                     {
                         k: app[k]

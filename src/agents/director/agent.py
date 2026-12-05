@@ -19,6 +19,7 @@ from pace.artifacts.workspace import work_ref
 from pace.contracts.research.director_protocol import (
     DIRECTOR_PROTOCOL_SCHEMA_VERSION,
     MAX_SURVEY_CALLS,
+    ROUTE_UPDATES,
     DirectorProtocolError,
     director_decision_schema,
     director_reference_errors,
@@ -165,11 +166,12 @@ def run_global_director(
         "director/budget.md", workdir=workdir, proof_states=proof_states, rounds=rounds
     )
 
-    from pace.runtime.prompts import standard_research
+    from pace.runtime.prompts import scope_aware_dispatch, standard_research
 
     standard = standard_research(workdir)
+    scoped = memory_enabled and scope_aware_dispatch(workdir)
     open_nodes = decision_inputs.get("open_obligations", {})
-    if standard and len(open_nodes) > 1:
+    if standard and len(open_nodes) > 1 and (not scoped or len(set(open_nodes.values())) > 1):
         final_prompt += "\nOpen obligations and their branches: " + json.dumps(open_nodes, ensure_ascii=False) + "\n"
     if standard and proof_states_remaining == 1 and (research_rounds_remaining is None or research_rounds_remaining >= 2):
         final_prompt += (
@@ -180,7 +182,7 @@ def run_global_director(
             "a local review when a route decision, separate publication or independent use needs it.\n"
         )
     schema = director_decision_schema(
-        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard,
+        survey_calls_remaining=survey_remaining, memory_enabled=memory_enabled, standard=standard, scope_aware=scoped,
     )
     previous = decision_inputs.get("previous_whole_review", {})
     incumbent = decision_inputs.get("accepted_candidate_ref")
@@ -192,14 +194,33 @@ def run_global_director(
         not previous or previous["later_material"] or not incumbent
         or previous["ref"] != str(Path(incumbent).parent / "verification/verification.json")
     )
-    needs_scope_question = standard and review_ref and not final_assembly
-    if needs_scope_question:
+    needs_scope_question = standard and not final_assembly and (bool(review_ref) or scoped)
+    if scoped and needs_scope_question:
+        final_prompt += render_prompt_template(
+            "director/interim_assembly.md", workdir=workdir,
+            previous_review=review_ref or "No prior whole review",
+        )
+    elif needs_scope_question:
         final_prompt += (
             f"\nPrevious whole review: {review_ref}. For another whole Prover, use REASSESS, "
             "cite the evidence in change_refs and identify the new whole-target scope question in rationale. "
             "For a local correction, application or bridge dispatch only that inference to Research. "
             "A checked supplement may guide the next task immediately.\n"
         )
+
+    def supports_interim_review(task):
+        from pace.contracts.research.memory import application_source_error
+
+        if not scoped:
+            return True
+        evidence = [ref for ref in task.change_refs if not application_source_error(ref, commissioned=True)]
+        if not review_ref:
+            return bool(evidence)
+        owner = Path(previous["ref"]).parent.parent if previous else Path(incumbent).parent
+        earlier = json.loads((Path(workdir) / owner / "director_decision.json").read_text())
+        old_inputs = set((*earlier.get("input_refs", ()), *earlier.get("change_refs", ())))
+        # The previous candidate and its audit document the existing judgment.
+        return any(ref not in old_inputs and not Path(ref).is_relative_to(owner) for ref in evidence)
 
     def validate(payload: dict[str, Any]) -> list[dict[str, Any]]:
         issues = []
@@ -221,6 +242,11 @@ def run_global_director(
                 for index, task in enumerate((decision, *decision.parallel_tasks))
                 if task.action.value == "DISPATCH" and task.agent_id == "survey"
             ]
+            if scoped and decision.agent_id == "prover" and any(t.agent_id == "prover" for t in decision.parallel_tasks):
+                issues.append(DirectorProtocolError(
+                    "Combine whole-target coverage in one Prover ticket. An independent local proof can be a companion.",
+                    field="parallel_tasks", related_fields=("prompt_brief", "input_refs", "change_refs", "rationale"),
+                ))
             if len(surveys) > 1:
                 issues.append(
                     DirectorProtocolError(
@@ -246,18 +272,23 @@ def run_global_director(
                         ))
             if needs_scope_question:
                 for i, task in enumerate((decision, *decision.parallel_tasks)):
-                    if task.agent_id != "prover" or (
-                        task.next_step_kind == "REASSESS" and task.change_refs and task.rationale.strip()
-                    ):
+                    if task.agent_id != "prover":
+                        continue
+                    purposes = {"REASSESS", "COMPLETE_TARGET"} if scoped else {"REASSESS"}
+                    if (task.next_step_kind in purposes and task.change_refs and task.rationale.strip()
+                            and (not scoped or "target" in task.obligation_ids) and supports_interim_review(task)):
                         continue
                     prefix = "" if i == 0 else f"parallel_tasks/{i - 1}/"
                     # With no remaining work, a corrected single dispatch may return the
                     # existing candidate through STOP. Preserve an independent companion.
                     end_fields = ("action", "stop_reason") if at_limit and incumbent and not decision.parallel_tasks else ()
                     issues.append(DirectorProtocolError(
-                        "Another whole proof needs a new whole-target scope question in rationale, "
-                        "REASSESS and its evidence in change_refs. For a local addition dispatch Research "
-                        "with its checked base or a specific application. Reuse an already checked original.",
+                        ("For interim Prover assign target. Use COMPLETE_TARGET for a supported complete answer "
+                         "or REASSESS for a new cross-route coverage decision. Cite the decisive evidence in change_refs. "
+                         "Name the literal requirement and affected scope in rationale; after a prior review, cite what changed. "
+                         "For a known gap dispatch the next local inference or route revision."
+                         if scoped else "Another whole proof needs a new whole-target scope question in rationale, "
+                         "REASSESS and its evidence in change_refs. For a local addition dispatch Research."),
                         field=prefix + "agent_id",
                         related_fields=tuple(prefix + key for key in (
                             "next_step_kind", "change_refs", "rationale", "input_refs", "archive_refs",
@@ -268,7 +299,7 @@ def run_global_director(
             if survey_remaining < MAX_SURVEY_CALLS:
                 for task, prefix in surveys:
                     repeated = _repeated_survey_assignment(Path(workdir), task)
-                    if repeated or not task.rationale:
+                    if repeated or (not scoped and not task.rationale):
                         repeat_note = (
                             f"The same Survey work order already ran in {repeated}. "
                             if repeated
@@ -319,16 +350,22 @@ def run_global_director(
                         )
                     if (
                         task.agent_id == "planner"
-                        and task.next_step_kind != "REPLAN"
+                        and task.next_step_kind not in ROUTE_UPDATES
                         and decision_inputs["route"]
                     ):
                         issues.append(
                             DirectorProtocolError(
-                                "a committed route already exists; use REPLAN with concrete change_refs",
+                                "A committed route exists. Select a route update and cite concrete change_refs.",
                                 field=prefix + "next_step_kind",
                                 related_fields=(prefix + "change_refs",),
                             )
                         )
+                    if standard and task.agent_id == "planner" and task.next_step_kind in ROUTE_UPDATES and not decision_inputs["route"]:
+                        issues.append(DirectorProtocolError(
+                            "No committed route exists to revise. Use INITIAL_PLAN.",
+                            field=prefix + "next_step_kind",
+                            related_fields=(prefix + "prompt_brief", prefix + "change_refs", prefix + "input_refs"),
+                        ))
                     if task.agent_id == "rci" and (
                         repeated := _repeated_rci_assignment(Path(workdir), task, decision_inputs)
                     ):
@@ -390,12 +427,17 @@ def run_global_director(
     def normalize_task(task):
         if not standard or task.get("action") != "DISPATCH":
             return task
+        if (task.get("agent_id") == "planner" and task.get("next_step_kind") == "REPLAN"
+                and not decision_inputs["route"] and isinstance(task.get("prompt_brief"), str)
+                and task["prompt_brief"].startswith("CREATE_ROUTE")):
+            task = {**task, "next_step_kind": "INITIAL_PLAN"}
         # Resolve only choices unique in this decision's frozen DAG. A parallel
         # task can choose a different branch or name a different obligation.
         ids = task.get("obligation_ids", [])
         branch = task.get("branch_id")
-        if not branch and all(i in open_nodes for i in ids):
-            branches = {open_nodes[i] for i in ids} if ids else set(open_nodes.values())
+        owners = {**open_nodes, **decision_inputs.get("other_obligation_branches", {})} if scoped else open_nodes
+        if not branch and all(i in owners for i in ids):
+            branches = {owners[i] for i in ids} if ids else set(open_nodes.values())
             if len(branches) == 1:
                 branch, = branches
                 task = {**task, "branch_id": branch}
@@ -403,6 +445,11 @@ def run_global_director(
             candidates = [i for i, owner in open_nodes.items() if owner == branch]
             if len(candidates) == 1:
                 task = {**task, "obligation_ids": candidates}
+        if scoped:
+            if task.get("agent_id") != "planner" and not task.get("next_step_kind"):
+                task = {**task, "next_step_kind": "CONTINUE"}
+            if task.get("change_refs"):
+                task = {**task, "input_refs": list(dict.fromkeys([*task.get("input_refs", []), *task["change_refs"]]))}
         if task.get("next_step_kind") != "STRENGTHEN":
             return task
         inputs = task.get("input_refs", [])
@@ -424,9 +471,9 @@ def run_global_director(
         return task
 
     def normalize(payload):
-        payload = normalize_task(_normalize_parallel_purpose(payload))
+        payload = normalize_task(payload if scoped else _normalize_parallel_purpose(payload))
         if payload.get("parallel_tasks"):
-            payload = {**payload, "parallel_tasks": [normalize_task(t) for t in payload["parallel_tasks"]]}
+            payload = {**payload, "parallel_tasks": [normalize_task({"action": "DISPATCH", **t} if scoped else t) for t in payload["parallel_tasks"]]}
         return payload
 
     normalizer = normalize if memory_enabled else None
@@ -608,8 +655,7 @@ def run_global_director(
 def _same_work_order(task, previous):
     return (
         task.prompt_brief.split() == previous["prompt_brief"].split()
-        and set(task.input_refs) == set(previous.get("input_refs", ()))
-        and set(task.change_refs) == set(previous.get("change_refs", ()))
+        and set((*task.input_refs, *task.change_refs)) == set((*previous.get("input_refs", ()), *previous.get("change_refs", ())))
     )
 
 
@@ -648,7 +694,7 @@ def _repeated_rci_assignment(root: Path, task, decision_inputs: Mapping) -> str:
         }
         if (
             task.prompt_brief.split() == previous["prompt_brief"].split()
-            and evidence.issubset(previous["input_refs"])
+            and evidence.issubset((*previous["input_refs"], *previous.get("change_refs", ())))
         ):
             return attempt["result_ref"]
     return ""

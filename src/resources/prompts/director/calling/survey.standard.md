@@ -20,7 +20,7 @@ needs into different Survey tickets or search speculative future branches.
 For a follow-up Survey, first check previous reports and acquired files.
 Use a targeted follow-up for a missing decisive primary source or when a new
 mathematical gap points to an adjacent method that could change the route.
-Give the new gap and its original manuscript location, the method family or
+In the task brief give the new gap and its original manuscript location, the method family or
 mathematical effect to look for, and which choice its coverage or limitations
 would change. A title need not already be known. Group related needs in one
 ticket and cite earlier reports to avoid repeating their search.
@@ -39,3 +39,5 @@ of source limitations; a request for a new mathematical result may need further
 research after the source check. Ask Survey to make the actual coverage and
 unresolved source needs clear in its existing report, without creating new
 receipt fields or claiming mathematical verification.
+
+A companion Survey can state the gap and its effect on the proof choice once in its own brief.

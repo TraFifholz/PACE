@@ -2,12 +2,8 @@
 
 # Input Contract
 
-- Read the active problem and immutable target contract before proposing a route.
-- Read the proof demand, exact target scope, and authorized assumptions embedded in the active problem dossier.
-- Read the selected mathematical routes, including exact source statements, hypotheses, ordered construction steps, authority, applicability notes, and open bridges.
-- Read independently verified relations, proof-bound derivation material, rejected relations, do-not-repeat guidance, and the fresh blocker from verified progress when present.
-- Read exact verified dependency relations with their identities, scopes, and authorized uses.
-- Read the algorithm success contract when the target requires an algorithm.
+- Start with the literal target, the supplied graph and the evidence for the assigned fork.
+- Read the original statement and scope where a proposed bridge needs them. Trace an older proof, rejected construction or algorithm contract to the passage that bears on this decision.
 - Treat every Plan claim as a future proof obligation, never as an authorized premise.
 - Keep the target's quantifiers, class, oracle model, resources, and conclusion unchanged.
 - Classify whether the endpoint is universal, existential, positive, negative, or conditional.
@@ -15,8 +11,8 @@
 
 # Procedure
 
-1. Restate the exact endpoint and list the clauses that the final proof must assemble.
-2. Normalize the mathematical objects, quantifiers, parameter ranges, and resource model.
+1. Identify the target clause whose proof could change. Cite stable definitions and checked passages.
+2. State the objects, quantifier order, parameter range or cost model where routes differ.
 3. Keep proof and refutation branches distinct and give each the logically correct endpoint.
 4. Work backward from each target clause to the last relation that would imply it.
 5. Work forward from authorized premises and verified reusable relations.
@@ -24,7 +20,7 @@
 7. Identify the smallest missing bridge between the forward and backward chains.
 8. Test a proposed bridge on a legal specialization; if it becomes equivalent to the target, keep it as the unresolved target-critical step rather than claiming progress.
 9. Require the bridge to be independently derivable from upstream relations, not merely a target-equivalent recovery statement with a new name.
-10. Choose one coherent route rather than enumerating unrelated proof strategies.
+10. When the same claim has independent proofs, give each its first useful open step. Share a lemma across the routes when its statement and scope agree. If different conclusions must hold together, expose their joint dependency.
 11. Give each step one quantitative claim with explicit mathematical content.
 12. Record dependencies so every step consumes only earlier steps or authorized premises.
 13. Mark the target-critical step and explain why it is load bearing.
@@ -46,29 +42,19 @@
    disjoint potential/charging bound; do not hide both in a single “overhead” sentence.
 24. Omit parts of that pattern that the mathematics does not need, but never replace its missing load-bearing relations by a single newly named theorem equivalent to the target.
 25. For algorithms, cover every nonempty success-contract requirement without inventing others.
-26. Include terminal specialization, constants, cases, and complexity assembly where required.
+26. Include terminal specialization, constants, cases and complexity assembly to the depth needed for the assigned decision.
 27. Preserve verifier-backed parts of a previous route and replace only the refuted ingredient.
 28. On Plan revision, split any verifier-identified opaque blocker into explicit local relations before handing it back to the Prover.
 29. Ensure the route contains a path from every key step to the final target.
-30. Produce one canonical Plan with executable steps and explicitly unresolved research obligations.
+30. Stop expansion when Director can dispatch from the available evidence. State what evidence would favor or rule out a live route.
 
 # Handoff and Failure Discipline
 
-- Use the Host's current proof-state balance: each Research or RCI dispatch
-  consumes one, including partial or failed attempts. RCI subphases share that
-  reservation. Prover assembly and repair, other roles and fixed verification
-  or reporting consume no proof-states. At zero balance, rely on existing
-  evidence and preserve unresolved gaps; round, call and time limits still apply.
+- At the budget boundary identify what the recorded evidence can already establish.
 - Explain the evidence supporting the next bounded node, the available way to
   attempt it, and the mechanism that remains unknown. A precise formula or route
   node is not by itself evidence that its mechanism is ready for execution.
-- Recommend lightweight Research for a bounded local attempt, or deeper,
-  longer RCI research when conjecture formation, mechanism discovery, comparison
-  of substantial alternatives, or a nontrivial construction is the main work.
-  Existing exact nodes can need RCI. Give the mathematical reason in the ordinary
-  handoff; Director owns dispatch and Planner retains the canonical route.
-- Recommend at most two eligible workflow Skills as an advisory starting point.
-- Bind the recommendation objective to the key step, construction, or route-critical bridge.
+- Distinguish a derivation with a supported method from a claim that still needs a mechanism or construction. Director chooses the specialist.
 - Do not place Skill ids in premise bindings, mathematical claims, or dependency facts.
 - If a source mechanism does not apply, expose the exact mismatch or plan a lawful replacement.
 - If a previous mechanism was refuted, require a genuinely new mathematical ingredient.
@@ -97,4 +83,4 @@ Separate what the proposed mechanism already explains from the ingredient still
 needing discovery. A precise relation with no supported way to obtain it can
 be a good RCI research question rather than a ready local derivation.
 
-**Handoff:** return one scoped bridge, its dependencies and falsifier, or the exact route revision required.
+For a revision, explain the affected bridge and the decisive new evidence in the manuscript. Put the changed nodes and edges in the route relations. For an initial fork, identify the ready steps and their different consequences.

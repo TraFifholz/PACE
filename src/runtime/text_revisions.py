@@ -42,22 +42,22 @@ def render_revision(root: Path, patch_ref: str, *, base_ref: str) -> str:
     if not isinstance(edits, list):
         raise ValueError("revision edits must be a list")
     text = original
-    for item in edits:
-        if (
-            not isinstance(item, dict)
-            or "new" not in item
-            or not {"old", "heading"}.intersection(item)
-        ):
-            raise ValueError("each revision edit must name one old passage or heading and new text")
+    for index, item in enumerate(edits):
+        pointer = f"/edits/{index}"
+        if not isinstance(item, dict):
+            raise ValueError(f"{pointer}: expected an edit object")
+        if not isinstance(item.get("new"), str):
+            raise ValueError(f"{pointer}/new: expected replacement text")
+        if ("old" in item) == ("heading" in item):
+            raise ValueError(f"{pointer}: select exactly one of old or heading")
         if "old" not in item:
             heading, new = item["heading"], item["new"]
             if (
                 not isinstance(heading, str)
-                or not isinstance(new, str)
                 or not new.splitlines()
                 or new.splitlines()[0] != heading
             ):
-                raise ValueError("replacement must retain the exact section heading")
+                raise ValueError(f"{pointer}/new: replacement must retain the exact section heading")
             start, end = _heading_section(text, heading)
             if _heading_section(new, heading) != (0, len(new)):
                 raise ValueError("replacement must contain one section at the original heading level")
@@ -68,9 +68,8 @@ def render_revision(root: Path, patch_ref: str, *, base_ref: str) -> str:
             not isinstance(old, str)
             or not old
             or text.count(old) != 1
-            or not isinstance(new, str)
         ):
-            raise ValueError("revision anchor is missing or ambiguous")
+            raise ValueError(f"{pointer}/old: revision anchor is missing or ambiguous")
         text = text.replace(old, new, 1)
     if base.read_text(encoding="utf-8") != original:
         raise ValueError("revision base changed during application")

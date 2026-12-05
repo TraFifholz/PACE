@@ -9,6 +9,29 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote
 
 from pace.artifacts.workspace import is_call_path, is_rci_critic_material, path_has_symlink_component, work_ref
+from pace.runtime.schema import STRING, STRING_LIST, array_of, closed_object, validate_json_instance
+
+ROUTE_VERSION = "route_relations/v1"
+ROUTE_DISPOSITIONS = ("OPEN", "DEFERRED", "SUPERSEDED")
+ROUTE_CLAIM_FIELDS = ("id", "kind", "parent_ids", "premise_groups")
+ROUTE_SOURCE_FIELDS = ("branch_id", "statement_ref", "scope_ref")
+ROUTE_OBLIGATION_SCHEMA = closed_object({
+    "id": STRING,
+    "kind": {**STRING, "enum": ["TARGET_REQUIRED", "ROUTE_SUFFICIENT"]},
+    "parent_ids": STRING_LIST,
+    "premise_groups": array_of(array_of(STRING, min_items=1)),
+    "branch_id": STRING,
+    "statement_ref": STRING,
+    "scope_ref": STRING,
+    "statement_locator": STRING,
+    "scope_locator": STRING,
+    "disposition": {**STRING, "enum": list(ROUTE_DISPOSITIONS)},
+}, required=(*ROUTE_CLAIM_FIELDS, *ROUTE_SOURCE_FIELDS))
+ROUTE_RELATIONS_SCHEMA = closed_object({
+    "schema_version": {**STRING, "enum": [ROUTE_VERSION]},
+    "change_ref": STRING,
+    "obligations": array_of(ROUTE_OBLIGATION_SCHEMA),
+})
 
 OUTCOMES = {
     "APPLICATION_PROPOSED",
@@ -122,8 +145,7 @@ def identifiers(value, field) -> list[str]:
     return value
 
 
-def check_reference_fields(root: Path, value) -> None:
-    """Collect malformed file references before any route/delta is committed."""
+def _reference_field_errors(root: Path, value) -> list[dict]:
     errors = []
 
     def visit(node, pointer=""):
@@ -158,6 +180,12 @@ def check_reference_fields(root: Path, value) -> None:
                 visit(child, pointer + f"/{index}")
 
     visit(value)
+    return errors
+
+
+def check_reference_fields(root: Path, value) -> None:
+    """Collect malformed file references before any route/delta is committed."""
+    errors = _reference_field_errors(root, value)
     if errors:
         raise ValueError(
             "Repair all file references as exact paths, without annotations: "
@@ -165,7 +193,7 @@ def check_reference_fields(root: Path, value) -> None:
         )
 
 
-def _check_locator(path: Path, locator: str) -> None:
+def check_source_locator(path: Path, locator: str) -> None:
     """Resolve a recorded section or unique JSON record identity."""
     if not isinstance(locator, str) or not locator.startswith("#") or not locator[1:]:
         raise ValueError("route locator must be a nonempty #anchor")
@@ -199,29 +227,53 @@ def _check_locator(path: Path, locator: str) -> None:
         )
 
 
-def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="") -> list[dict]:
-    """Split verified file#anchor references without changing any mathematical text."""
+def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="", registered=None) -> list[dict]:
+    """Normalize unambiguous Planner fields before requesting any model correction."""
     from pace.artifacts.workspace import _write_json_atomic
 
     path = public_file(root, ref)
     if (path.parent / "memory_commit.json").exists():
         return []  # Committed evidence is immutable.
     original = read_json(root, ref)
-    if original.get("schema_version", "route_relations/v1" if route_ref else None) != "route_relations/v1":
+    if not isinstance(original, dict) or original.get("schema_version", ROUTE_VERSION if route_ref else None) != ROUTE_VERSION:
         return []
     data = json.loads(json.dumps(original))
-    if route_ref:
-        data.setdefault("schema_version", "route_relations/v1")
-        if data.setdefault("change_ref", route_ref) != route_ref:
-            raise ValueError("change_ref must identify the assigned Planner manuscript")
-    changes = []
     errors = []
-    for index, row in enumerate(data.get("obligations", [])):
+    if route_ref:
+        data.setdefault("schema_version", ROUTE_VERSION)
+        if data.setdefault("change_ref", route_ref) != route_ref:
+            errors.append({"json_pointer": "/change_ref", "message": f"Use the assigned Planner manuscript {route_ref}."})
+    changes = []
+    rows = data.get("obligations")
+    for index, row in enumerate(rows if isinstance(rows, list) else ()):
         if not isinstance(row, dict):
             continue
         if route_ref:
+            if (registered and isinstance(row.get("id"), str) and row["id"] in registered
+                    and row.keys() <= {"id", "parent_ids", "premise_groups", "disposition", "status"}):
+                # Edge edits refer to the dispatched graph. Inherit definitions
+                # from that snapshot only, including the precise original locators.
+                previous = registered[row["id"]]
+                fields = (*ROUTE_CLAIM_FIELDS, *ROUTE_SOURCE_FIELDS, "statement_locator", "scope_locator")
+                inherited = {key: previous[key] for key in fields if key not in row and key in previous}
+                if "disposition" not in row and "status" not in row:
+                    inherited["disposition"] = previous.get("disposition", "OPEN")
+                row.update(inherited)
+                changes.append({"json_pointer": f"/obligations/{index}", "inherited_fields": list(inherited)})
             row.setdefault("branch_id", branch_id)
             row.setdefault("statement_ref", route_ref)
+            if "status" in row:
+                pointer = f"/obligations/{index}/status"
+                status = row.pop("status")
+                if status not in ROUTE_DISPOSITIONS:
+                    errors.append({"json_pointer": pointer, "message":
+                        f"Planner may propose disposition {', '.join(ROUTE_DISPOSITIONS)}. Only independent review can close a claim."})
+                elif row.setdefault("disposition", status) != status:
+                    errors.append({"json_pointer": pointer, "message":
+                        f"Conflicts with /obligations/{index}/disposition. Specify the intended disposition once."})
+                else:
+                    changes.append({"json_pointer": pointer, "before": status,
+                                    "after_field": "disposition", "after": status})
         for field in ("statement", "scope"):
             if route_ref and field == "scope" and "scope_ref" not in row:
                 row["scope_ref"] = row["statement_ref"]
@@ -241,7 +293,7 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="")
             locator = "#" + fragment
             try:
                 source = public_file(root, file_ref)
-                _check_locator(source, locator)
+                check_source_locator(source, locator)
                 if row.get(locator_key, locator) != locator:
                     raise ValueError("conflicting route reference and section locator")
             except (ValueError, OSError) as exc:
@@ -259,10 +311,8 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="")
                 }
             )
     if errors:
-        raise ValueError(
-            "Invalid route reference locators: "
-            + json.dumps(errors, ensure_ascii=False)
-        )
+        errors.extend(_route_field_errors(root, data))
+        raise ValueError("Invalid Planner fields: " + json.dumps(errors, ensure_ascii=False))
     if changes:
         # Persist the original JSON before replacing its control representation.
         # Replaying after either write is idempotent; original manuscripts are untouched.
@@ -283,79 +333,72 @@ def repair_route_references(root: Path, ref: str, *, route_ref="", branch_id="")
     return changes
 
 
-def prepare_route(root: Path, ref: str, known: dict) -> dict:
+def _route_field_errors(root: Path, data) -> list[dict]:
+    messages = {"required": "missing required field", "declared semantic property": "unexpected field"}
+    errors = []
+    for issue in validate_json_instance(data, ROUTE_RELATIONS_SCHEMA):
+        pointer, expected = issue["json_pointer"], issue["expected"]
+        message = messages.get(expected, expected)
+        if expected == "declared semantic property" and pointer.rsplit("/", 1)[-1] in {"version", "bindings", "status"}:
+            message = "Host-computed field. Submit claim, sources and optional disposition."
+        errors.append({"json_pointer": pointer, "message": message})
+    return errors + _reference_field_errors(root, data)
+
+
+def prepare_route(root: Path, ref: str, known: dict, *, scoped_versions: bool = False) -> dict:
     """Bind proposed relations; parent edges do not grant implication authority."""
     data = read_json(root, ref)
-    if (
-        set(data) != {"schema_version", "obligations", "change_ref"}
-        or data["schema_version"] != "route_relations/v1"
-    ):
-        raise ValueError("route_relations/v1 requires obligations and change_ref")
-    check_reference_fields(root, data)
-    public_file(root, data["change_ref"])
-    if not isinstance(data["obligations"], list):
-        raise ValueError("obligations must be an array")
+    errors = _route_field_errors(root, data)
+    if errors:
+        raise ValueError("Invalid Planner fields: " + json.dumps(errors, ensure_ascii=False))
+    if not data["change_ref"]:
+        errors.append({"json_pointer": "/change_ref", "message": "Use the Planner manuscript path."})
     result, ids = [], set()
-    for row in data["obligations"]:
-        fields = {
-            "id",
-            "kind",
-            "statement_ref",
-            "scope_ref",
-            "parent_ids",
-            "branch_id",
-            "premise_groups",
-        }
-        if (
-            not isinstance(row, dict)
-            or not fields <= set(row)
-            or set(row) - fields - {"disposition", "statement_locator", "scope_locator"}
-        ):
-            raise ValueError(f"obligation requires {sorted(fields)}")
+    owner = binding(root, ref).get("source_result_ref", "")
+    for index, row in enumerate(data["obligations"]):
+        pointer = f"/obligations/{index}"
         if row["id"] == "target":
-            raise ValueError(
-                "the root target is fixed by initialization; reference target as a parent instead"
-            )
+            errors.append({"json_pointer": pointer + "/id", "message": "The root target is fixed. Reference it as a parent."})
         disposition = row.get("disposition", "OPEN")
-        if disposition not in {"OPEN", "DEFERRED", "SUPERSEDED"}:
-            raise ValueError(
-                "Planner can propose OPEN, DEFERRED or SUPERSEDED, never CLOSED"
-            )
-        if not all(
-            isinstance(row[k], str) and row[k].strip() for k in ("id", "branch_id")
-        ):
-            raise ValueError("obligation and branch identities must be nonempty")
-        if row["id"] in ids or row["kind"] not in {
-            "TARGET_REQUIRED",
-            "ROUTE_SUFFICIENT",
-        }:
-            raise ValueError("duplicate obligation or unsupported kind")
+        for key in ("id", "branch_id"):
+            if not row[key].strip():
+                errors.append({"json_pointer": f"{pointer}/{key}", "message": "Expected a nonempty identity."})
+        if row["id"] in ids:
+            errors.append({"json_pointer": pointer + "/id", "message": f"Duplicate obligation {row['id']}."})
         ids.add(row["id"])
-        identifiers(row["parent_ids"], "parent_ids")
-        if not isinstance(row["premise_groups"], list):
-            raise ValueError("premise_groups is an OR list of AND lists")
-        for group in row["premise_groups"]:
-            if not identifiers(group, "premise_groups"):
-                raise ValueError("empty dependency group")
-        refs = [binding(root, row[k]) for k in ("statement_ref", "scope_ref")]
-        for field, source in zip(("statement", "scope"), refs):
-            if field + "_locator" in row:
-                locator = row[field + "_locator"]
-                _check_locator(public_file(root, source["ref"]), locator)
-                source["locator"] = locator
-        if any(is_rci_critic_material(source["ref"]) for source in refs):
-            raise ValueError("route obligations must state their own scope outside RCI Critic material")
-        owner = binding(root, ref).get("source_result_ref", "")
-        for source in refs:
-            check_source_ownership(root, source, local_result_ref=owner)
-        version = digest(
-            {
-                "bindings": refs,
-                "kind": row["kind"],
-                "parent_ids": row["parent_ids"],
-                "premise_groups": row["premise_groups"],
-            }
-        )
+        refs = []
+        for field in ("statement", "scope"):
+            key = field + "_ref"
+            try:
+                source = binding(root, row[key])
+                if is_rci_critic_material(source["ref"]):
+                    raise ValueError("route obligations must state their own scope outside RCI Critic material")
+                check_source_ownership(root, source, local_result_ref=owner)
+                key = field + "_locator"
+                if key in row:
+                    locator = row[key]
+                    check_source_locator(public_file(root, source["ref"]), locator)
+                    source["locator"] = locator
+                refs.append(source)
+            except (ValueError, OSError) as exc:
+                errors.append({"json_pointer": f"{pointer}/{key}", "message": str(exc)})
+        if len(refs) != 2:
+            continue
+        if scoped_versions:
+            # Each group is a conjunction, and the groups are alternatives.
+            # Consumers describe intended uses. They cannot certify a new use
+            # or revoke a review of this statement in its original scope.
+            groups = _premise_alternatives(row)
+            version = digest({"bindings": refs, "kind": row["kind"], "premise_groups": groups})
+            previous = known.get(row["id"])
+            if (previous and previous.get("bindings") == refs and previous["kind"] == row["kind"]
+                    and _premise_alternatives(previous) == groups):
+                # Existing receipts, including those from the older version
+                # scheme, bind this exact identifier. Keep them replayable.
+                version = previous["version"]
+        else:
+            version = digest({"bindings": refs, "kind": row["kind"],
+                              "parent_ids": row["parent_ids"], "premise_groups": row["premise_groups"]})
         result.append(
             {
                 **row,
@@ -366,15 +409,22 @@ def prepare_route(root: Path, ref: str, known: dict) -> dict:
             }
         )
     all_ids = ids | set(known)
-    for row in result:
-        dependencies = [
-            *row["parent_ids"],
-            *(x for group in row["premise_groups"] for x in group),
-        ]
-        if any(x not in all_ids or x == row["id"] for x in dependencies):
-            raise ValueError("unknown or self-dependent obligation")
+    for index, row in enumerate(data["obligations"]):
+        groups = [("parent_ids", row["parent_ids"]), *(
+            (f"premise_groups/{j}", group) for j, group in enumerate(row["premise_groups"])
+        )]
+        for field, dependencies in groups:
+            if len(set(dependencies)) != len(dependencies):
+                errors.append({"json_pointer": f"/obligations/{index}/{field}", "message": "Use distinct node IDs."})
+            for j, ident in enumerate(dependencies):
+                if not ident.strip() or ident not in all_ids or ident == row["id"]:
+                    errors.append({"json_pointer": f"/obligations/{index}/{field}/{j}",
+                                   "message": f"Unknown or self-dependent obligation {ident}."})
         if row["id"] in known and row["kind"] != known[row["id"]]["kind"]:
-            raise ValueError("cannot change obligation kind under the same identity")
+            errors.append({"json_pointer": f"/obligations/{index}/kind",
+                           "message": f"Keep the registered kind of {row['id']}."})
+    if errors:
+        raise ValueError("Invalid Planner obligations: " + json.dumps(errors, ensure_ascii=False))
     # Route premises are acyclic; parent links describe intent, not proof edges.
     graph = {
         k: [x for g in v.get("premise_groups", []) for x in g] for k, v in known.items()
@@ -383,7 +433,7 @@ def prepare_route(root: Path, ref: str, known: dict) -> dict:
 
     def visit(node, active, done):
         if node in active:
-            raise ValueError("cyclic obligation prerequisites")
+            raise ValueError(f"cyclic obligation prerequisites through {node}; check premise_groups")
         if node in done:
             return
         for nxt in graph.get(node, []):
@@ -394,6 +444,10 @@ def prepare_route(root: Path, ref: str, known: dict) -> dict:
     for node in graph:
         visit(node, set(), done)
     return {"obligations": result, "change": binding(root, data["change_ref"])}
+
+
+def _premise_alternatives(row: dict) -> list[tuple[str, ...]]:
+    return sorted({tuple(sorted(group)) for group in row["premise_groups"]})
 
 
 def prepare_delta(root: Path, ref: str, obligations: dict) -> dict:

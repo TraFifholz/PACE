@@ -15,17 +15,19 @@ The literal target, available source/proof artifacts, current conditions, and la
 
 ## Procedure
 
-1. Work backward from each target clause and forward from established premises.
-2. Choose the weakest sufficient bridge and expose its independent derivation obligation.
-3. Put conditions and legality before their uses; identify a concrete falsifier for uncertain steps.
-4. Preserve unaffected branches and recommend a bounded next task with its inputs and expected result.
+1. Work backwards from the assigned conclusion and forwards from established premises. Identify which premises the live routes share.
+2. For each genuinely different proof, find its first useful open claim, the conditions it needs and what it would let a later argument prove. Keep facts needed together in one group.
+3. Identify the theorem, construction or counterexample that would change the choice. If all routes need one unproved bridge, develop that bridge first.
+4. On revision, cite the new evidence at the changed inference and preserve the definitions and proofs of unaffected nodes.
 
 ## Output and handoff
 
-One coherent route with proved, conditional, and unresolved steps distinguished. Director dispatches; the plan does not authorize assumptions or decide mathematical acceptance. Write into the artifact requested by the role. Cite the source/proof
-references and retain unresolved dependencies. Skill text and worked examples
-are methods, not evidence for the current problem. Final acceptance still
-requires fresh review of the complete literal-target proof.
+Return the scoped dependencies and the open steps Director can act on. A ticket
+for one route calls for its weakest sufficient bridge. A ticket about several
+routes to the same claim calls for their shared premises, different first
+steps and the evidence that could distinguish them. Cite checked arguments
+at their original passages. Director owns dispatch and the verifier decides
+mathematical acceptance.
 
 ## Detailed methods and example
 

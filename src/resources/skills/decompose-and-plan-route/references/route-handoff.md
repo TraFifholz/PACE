@@ -1,24 +1,11 @@
 # Handoff card
 
-Return the next scoped obligation with dependencies, falsifier, supporting
-evidence and the mechanism that remains unknown. Keep every condition, scope,
-and downstream consequence explicit. Until the handoff is checked by the
-receiving mathematical role, it remains search context.
+Identify the shared premises, citing their checked scope. For each live route,
+give the first open claim, the evidence already available to try it, and the
+consequence of success or failure. If the next task needs a new construction,
+identify the property the construction must satisfy. Director can dispatch
+independent steps together or first commission a test that distinguishes them.
 
-Budget against the Host's current proof-state balance: Research and RCI each
-consume one per dispatch, including partial or failed attempts. RCI subphases
-share that reservation. Prover assembly and repair, other roles, Auditor/Kernel
-checks and reporting consume no proof-states. At zero balance, use existing
-evidence for final assembly or identify the unresolved gap. All work remains
-subject to the saved round, call and time limits.
-
-Give the next ready node its candidate relation, proposed operation and reason
-for advancing a target branch. Preserve unaffected branches. If a route's strong
-bridge failed, state whether a weaker relation would serve the consumer before
-discarding the target or changing its assumptions.
-
-Explain whether the next work is a lightweight local attempt for Research or
-deeper, longer investigation for RCI into a conjecture, mechanism or construction.
-Existing precise nodes can need RCI. Give the mathematical reason rather than
-equating a formula with readiness. Recommend canonical route revisions separately;
-Director chooses dispatch and Planner retains route ownership.
+When new evidence refutes a bridge, identify the failing implication and whether
+a weaker claim still serves its consumer. Revise that passage and its dependency
+relations. Keep the original references and anchors for the other branches.

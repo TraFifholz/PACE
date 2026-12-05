@@ -25,7 +25,7 @@ from pace.contracts.research.memory import (
     public_file,
     read_json,
 )
-from pace.runtime.prompts import rci_local_handoff_template, standard_workflow, standard_research
+from pace.runtime.prompts import rci_local_handoff_template, scope_aware_dispatch, standard_workflow, standard_research
 
 
 def load_index(root):
@@ -219,6 +219,9 @@ def director_decision_inputs(
         },
         **({"open_obligations": {key: row["branch_id"] for key, row in index["obligations"].items()
                                  if row["status"] == "OPEN"}} if standard else {}),
+        **({"other_obligation_branches": {
+            key: row["branch_id"] for key, row in index["obligations"].items() if row["status"] != "OPEN"
+        }} if scope_aware_dispatch(root) else {}),
         "route": index.get("current_route", {}),
         "rci_attempts": [
             {
@@ -507,24 +510,39 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
                 destination = selected if decision.agent_id == "rci" else archives
                 destination.extend(notes)
     if decision.agent_id == "planner":
-        from pace.orchestrator.memory import research_progress
+        from pace.orchestrator.memory import RESEARCH_INDEX_REF, research_progress
 
-        _, target_progress = research_progress(index)
+        _, target_progress = research_progress(index, scoped_evidence=scope_aware_dispatch(root))
         if target_progress["last_change_ref"]:
             archives.append(target_progress["last_change_ref"])
+        if standard and route:
+            # The latest relations file is a delta, possibly empty. Pin the
+            # cumulative graph and its statement sources for lookup by node ID.
+            archives.append(RESEARCH_INDEX_REF)
+            for node in index["obligations"].values():
+                archives.extend((node["statement_ref"], node["scope_ref"]))
     if local_rci:
         primary = set(selected)
         rci_lookup = list(dict.fromkeys(ref for ref in rci_lookup if ref not in primary))
         selected.extend(rci_lookup)
     if local_research:
+        from pace.runtime.prompts import skill_index_ref
+
         skill_dir = work_ref(root, "resources/skills") + "/"
-        # Host scheduling snapshots and method guides are available on demand.
+        catalog = skill_index_ref(root)
+        named_methods = {ref for ref in decision.input_refs if ref.startswith(skill_dir) and ref != catalog}
+        # Keep the chosen chapter with the ticket. General method discovery
+        # and incidental guides belong with the optional sources.
         background_refs = {
             work_ref(root, "state/proof_loop_budget.json"),
             str(folder.parent / "progress_snapshot.json"),
         } - set(decision.input_refs)
-        archives.extend(ref for ref in selected if ref in background_refs or ref.startswith(skill_dir))
-        selected = [ref for ref in selected if ref not in background_refs and not ref.startswith(skill_dir)]
+        background_refs.update(ref for ref in selected if ref.startswith(skill_dir)
+                               and (not standard or ref not in named_methods))
+        if standard and catalog:
+            archives.append(catalog)
+        archives.extend(ref for ref in selected if ref in background_refs)
+        selected = [ref for ref in selected if ref not in background_refs]
     # Navigation is a frozen entry, not a reason to expand the complete archive.
     archives = list(dict.fromkeys(archives))
     required, bindings, aliases = [], [], {}
@@ -594,7 +612,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
             route_context["application_scope_ref"] = assignment_ref
     if decision.agent_id == "planner":
         route_context["target_progress"] = target_progress
-        if decision.next_step_kind == "REPLAN":
+        if decision.next_step_kind in {"REPLAN", "REVISE_ROUTE", "REWRITE_ROUTE"}:
             route_context["change_refs"] = [
                 aliases[ref] for ref in decision.change_refs
             ]
@@ -605,7 +623,7 @@ def freeze_context(root: Path, assignment_ref: str, decision, input_refs) -> dic
         "decision_hash": digest(decision.to_json()),
         **({"strengthening_base": base} if base else {}),
         **({"direct_progress": True}
-           if decision.agent_id in {"research", "rci"} and (decision.next_step_kind in {"CONTINUE", "STRENGTHEN"}
+           if decision.agent_id in {"research", "rci"} and (decision.next_step_kind in {"CONTINUE", "STRENGTHEN", "LOCAL_REVIEW"}
                 or (decision.next_step_kind == "APPLY_EXISTING" and not route_context.get("review_obligation_ids")))
            and standard else {}),
         "required_refs": list(dict.fromkeys(required)),
@@ -651,7 +669,7 @@ def validate_research_delivery(
     payload = {}
     if result["agent_id"] == "planner":
         ref = str(folder / "route_relations.json")
-        payload["route"] = prepare_route(root, ref, obligations)
+        payload["route"] = prepare_route(root, ref, obligations, scoped_versions=standard_research(root))
         payload["route_ref"] = ref
         if frozen.get("change_refs"):
             payload["route_change_refs"] = frozen["change_refs"]

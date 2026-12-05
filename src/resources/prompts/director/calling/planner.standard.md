@@ -5,22 +5,23 @@ description: Ask Planner to expand the proof DAG at a consequential branch.
 
 # Calling Planner
 
-Send a known derivation directly to Research. Send a precise gap that needs a
-new construction or mechanism directly to RCI. Call Planner when the choice
-between routes turns on unresolved dependencies, or when new evidence changes
-which route is viable and the existing graph needs to be updated.
+Set next_step_kind to INITIAL_PLAN for the first graph. Name the
+conclusion, the competing approaches and the mathematical evidence available
+to each. Commission this graph when the first unproved claims or required
+evidence diverge in a way that affects subsequent assignments, even when each
+first step is clear. Also use it when the order of the dependencies matters
+and is unclear. If one shared lemma or discriminating test comes first,
+dispatch it directly.
 
-Give Planner the target inference, the routes in question, and the evidence
-for the affected dependency. Use the frozen route and its relations as the
-base. Ask which obligations are shared, which are alternatives, and what would
-become provable on each branch. On return, choose an open obligation yourself
-and dispatch it with its premises.
+Ask for the smallest graph that lets you issue the next ticket. For each live
+route, identify its first useful open claim and what proving or ruling it out
+would change. On return, choose the node and its premises yourself. Preserve a
+second approach for later, or use an independent companion when both jobs are
+worth doing regardless of each other's outcome.
 
-Begin the Planner brief with CREATE_ROUTE, REVISE_ROUTE or REWRITE_ROUTE.
-Use CREATE_ROUTE for the first graph when the branch question warrants one.
-For REPLAN, cite the relevant originals in change_refs and identify what has
-changed since the last graph. Use REVISE_ROUTE for the affected part and
-REWRITE_ROUTE if the new evidence invalidates the central dependency structure.
-If the existing graph already accounts for the same evidence and consequence,
-proceed from it. For example, a counterexample already recorded against one
-construction can motivate asking RCI for a different construction immediately.
+Select REVISE_ROUTE for a local revision. Cite the new evidence in
+change_refs and name the affected dependency or scope in the brief. A newly
+viable approach can warrant a local addition. Select REWRITE_ROUTE when the central mechanism
+changes and a local edit cannot capture its consequences. A known objection,
+a checked prerequisite already represented, or a decision to try the other
+recorded route can all lead straight to a proof ticket on the existing graph.

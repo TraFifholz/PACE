@@ -476,6 +476,16 @@ def _candidate_progress(root, result_ref, context, route, original, applications
         applications=applications if passed else ())
 
 
+def _closing_progress(root, original):
+    from pace.contracts.research.memory import public_file
+
+    paragraph = public_file(root, original).read_text().rstrip().rsplit("\n\n", 1)[-1]
+    outcome, sep, summary = paragraph.partition(": ")
+    if sep and summary.strip() and outcome in {"LOCAL_RESULT", "METHOD_OBSTRUCTION"}:
+        return outcome, summary
+    return None
+
+
 def _direct_progress(root, result_ref, result, context, route, applications, unresolved):
     """Record one unambiguous author handoff through the usual memory receipt."""
     folder = Path(result_ref).parent
@@ -500,13 +510,19 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
                            or not Path(ref).is_relative_to(folder) for ref in refs):
             raise ValueError("Direct review requires this RCI assignment's submitted originals")
         eligible = route["review_obligation_ids"]
-        if eligible and not applications:
+        if (eligible or len(refs) > 1) and not applications:
             task = read_json(root, context["assignment_ref"])
             purpose = read_json(root, task["director_decision_ref"])["next_step_kind"]
-            if purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible):
+            if purpose == "LOCAL_REVIEW":
+                if len(refs) != 1:
+                    return None  # Several originals can require interpretation.
+            elif purpose in {"APPLY_EXISTING", "REASSESS"} or any(o != "target" for o in eligible):
                 return None  # Preserve a commissioned applicability judgment.
-        return _save_direct_progress(root, result_ref, context, refs[-1], "LOCAL_RESULT",
-            "RCI submitted its original argument for independent review.", refs, refs, applications=applications)
+        outcome, summary = (_closing_progress(root, refs[0]) if len(refs) == 1 else None) or (
+            "LOCAL_RESULT", "RCI submitted its original argument for independent review.",
+        )
+        return _save_direct_progress(root, result_ref, context, refs[-1], outcome, summary,
+                                     refs, refs, applications=applications)
     if applications:
         if result["agent_id"] != "research":
             original = applications[0]["argument_ref"]
@@ -538,13 +554,12 @@ def _direct_progress(root, result_ref, result, context, route, applications, unr
         Path(r).parent == folder / "findings" for r in result.get("published_refs", ())
     ):
         return None
-    from pace.contracts.research.memory import public_file
-
     # Retain an explicit result or obstruction when supplied. An ordinary
     # single manuscript otherwise carries only a neutral delivery record.
-    paragraph = public_file(root, original).read_text().rstrip().rsplit("\n\n", 1)[-1]
-    outcome, sep, summary = paragraph.partition(": ")
-    if outcome not in {"LOCAL_RESULT", "METHOD_OBSTRUCTION"} or not sep or not summary.strip():
+    progress = _closing_progress(root, original)
+    if progress:
+        outcome, summary = progress
+    else:
         if not single_research:
             return None
         outcome = "MANUSCRIPT_DELIVERED"

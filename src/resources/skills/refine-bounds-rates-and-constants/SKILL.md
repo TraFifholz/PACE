@@ -18,7 +18,8 @@ The one-step relation, its valid region and parameter range, the target error, a
 1. Prove the comparison and region in which the recurrence is legal.
 2. Solve the actual recurrence with its base, coefficient directions, and endpoint.
 3. Convert the result to the requested error and accuracy range.
-4. Count all charged operations; compare sharpness claims only at matching class and oracle scope.
+4. Check the displayed rate or cost against the exact inequality you derived. Substitute a legal boundary case, for example one error contribution going to zero. Count the operations the algorithm must still perform, including additive costs and integer rounding.
+5. Compare upper and lower bounds at the same class, information and resource scope.
 
 ## Output and handoff
 

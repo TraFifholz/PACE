@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from pace.artifacts.workspace import is_rci_critic_material
+from pace.contracts.research.memory import check_source_locator, public_file
 
 from .roles import AUTHORS
 
@@ -53,13 +54,30 @@ def host_receipt_fields(root, directory, phase, payload, routing, *, change_sour
     return references
 
 
-def normalize_author_receipt(payload, *, own_outputs, own_mechanism=""):
+def supplied_dependency(root, ref, supplied):
+    """A passage in a supplied original has the same file binding as that original."""
+    if root is None or ref in supplied or "#" not in ref:
+        return ref
+    base, fragment = ref.split("#", 1)
+    if base not in supplied or is_rci_critic_material(base) or Path(base).suffix.lower() not in {".md", ".json"}:
+        return ref
+    try:
+        public_file(root, ref)  # An actual filename containing # is a different source.
+    except ValueError:
+        try:
+            check_source_locator(public_file(root, base), "#" + fragment)
+        except (ValueError, OSError):
+            return ref
+        return base
+    return ref
+
+
+def normalize_author_receipt(payload, *, own_outputs, own_mechanism="", root=None, supplied=()):
     """Keep references to premises and earlier mechanisms separate from outputs."""
     receipt = dict(payload)
     if "dependency_refs" in receipt:
-        receipt["dependency_refs"] = list(dict.fromkeys(
-            ref for ref in receipt["dependency_refs"] if ref not in own_outputs
-        ))
+        dependencies = (supplied_dependency(root, ref, supplied) for ref in receipt["dependency_refs"])
+        receipt["dependency_refs"] = list(dict.fromkeys(ref for ref in dependencies if ref not in own_outputs))
     action = receipt.get("action")
     if action not in {"EXPLORE_MECHANISM", "REVIEW_MECHANISM"}:
         receipt.pop("mechanism_ref", None)

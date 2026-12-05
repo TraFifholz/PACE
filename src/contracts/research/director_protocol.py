@@ -27,6 +27,7 @@ MEMORY_DIRECTOR_FIELDS = {
     "review_uses",
 }
 NEXT_STEP_KINDS = {"INITIAL_PLAN", "CONTINUE", "APPLY_EXISTING", "REPLAN", "REASSESS"}
+ROUTE_UPDATES = {"REPLAN", "REVISE_ROUTE", "REWRITE_ROUTE"}
 DIRECTOR_ACTIONS = frozenset({"DISPATCH", "STOP"})
 DIRECTOR_STOP_REASONS = frozenset({"BUDGET_EXHAUSTED", "NO_ACTIONABLE_TASK"})
 MAX_SURVEY_CALLS = 4
@@ -154,7 +155,7 @@ class DirectorProtocolError(ValueError):
 
 def director_decision_schema(
     *, survey_calls_remaining: int = MAX_SURVEY_CALLS, memory_enabled: bool = False,
-    standard: bool = False,
+    standard: bool = False, scope_aware: bool = False,
 ) -> dict[str, Any]:
     """Describe scheduling fields; input paths are reading suggestions."""
 
@@ -164,7 +165,7 @@ def director_decision_schema(
             **STRING,
             "enum": sorted(
                 DISPATCHABLE_AGENT_IDS
-                - ({"survey"} if survey_calls_remaining < 2 else set())
+                - ({"survey"} if survey_calls_remaining < (1 if scope_aware else 2) else set())
             ),
         },
         "prompt_brief": STRING,
@@ -209,7 +210,7 @@ def director_decision_schema(
                 "type": "array",
                 "maxItems": 1,
                 "items": closed_object(
-                    task_fields, required=("action", "agent_id", "prompt_brief")
+                    task_fields, required=("agent_id", "prompt_brief") if scope_aware else ("action", "agent_id", "prompt_brief")
                 ),
             },
         },
@@ -221,9 +222,20 @@ def director_decision_schema(
             "obligation_ids": STRING_LIST,
             "branch_id": STRING,
             "archive_refs": STRING_LIST,
-            "next_step_kind": {**STRING, "enum": ["", *sorted(NEXT_STEP_KINDS), *(["STRENGTHEN"] if standard else [])]},
+            "next_step_kind": {**STRING, "enum": ["", *sorted(NEXT_STEP_KINDS),
+                                                 *(["STRENGTHEN", "LOCAL_REVIEW"] if standard else [])]},
             "change_refs": STRING_LIST,
         }
+        if scope_aware:
+            kinds = fields["next_step_kind"]["enum"]
+            kinds.remove("REPLAN")
+            kinds.extend(("REVISE_ROUTE", "REWRITE_ROUTE", "COMPLETE_TARGET"))
+            fields["next_step_kind"]["description"] = (
+                "Omit ordinary CONTINUE. For Planner choose INITIAL_PLAN, REVISE_ROUTE or REWRITE_ROUTE. "
+                "Before the final budget boundary Prover needs COMPLETE_TARGET or REASSESS with evidence."
+            )
+            fields["branch_id"] = {**STRING, "description": "Omit when the selected obligations determine the branch."}
+            fields["change_refs"] = {**STRING_LIST, "description": "Changed evidence; already included in task inputs."}
         if standard:
             use = closed_object({"obligation_id": STRING, "premise_refs": STRING_LIST})
             use["required"] = ["obligation_id"]
@@ -234,6 +246,8 @@ def director_decision_schema(
         schema["properties"].update(fields)
         companion_fields = schema["properties"]["parallel_tasks"]["items"]["properties"]
         companion_fields.update(fields)
+        if scope_aware:
+            return schema
         companion_fields["next_step_kind"] = {
             **fields["next_step_kind"],
             "description": "Set this companion's own purpose. Planner must choose INITIAL_PLAN or REPLAN "
@@ -429,7 +443,16 @@ def _decision_errors(decision: DirectorDecision):
                     "STRENGTHEN needs Research and one checked base original in change_refs. Put other evidence in input_refs.",
                     field="next_step_kind", related_fields=("agent_id", "change_refs"),
                 )
-        elif decision.next_step_kind not in NEXT_STEP_KINDS:
+        elif decision.next_step_kind == "LOCAL_REVIEW":
+            if decision.agent_id != "rci":
+                yield DirectorProtocolError(
+                    "LOCAL_REVIEW commissions an RCI original for standalone verification.",
+                    field="next_step_kind", related_fields=("agent_id",),
+                )
+        elif decision.next_step_kind == "COMPLETE_TARGET":
+            if decision.agent_id != "prover":
+                yield DirectorProtocolError("COMPLETE_TARGET requires Prover.", field="next_step_kind")
+        elif decision.next_step_kind not in NEXT_STEP_KINDS | ROUTE_UPDATES:
             yield DirectorProtocolError(
                 "unsupported next_step_kind", field="next_step_kind"
             )
@@ -442,7 +465,7 @@ def _decision_errors(decision: DirectorDecision):
                 "memory dispatch requires branch_id", field="branch_id"
             )
         if (
-            decision.next_step_kind in {"INITIAL_PLAN", "REPLAN"}
+            decision.next_step_kind in {"INITIAL_PLAN", *ROUTE_UPDATES}
             and decision.agent_id != "planner"
         ):
             yield DirectorProtocolError(
@@ -450,14 +473,14 @@ def _decision_errors(decision: DirectorDecision):
             )
         if decision.agent_id == "planner" and decision.next_step_kind not in {
             "INITIAL_PLAN",
-            "REPLAN",
+            *ROUTE_UPDATES,
         }:
             yield DirectorProtocolError(
-                "Planner requires INITIAL_PLAN or REPLAN", field="next_step_kind"
+                "Select the offered Planner operation for the first graph, a local revision or a rewrite.", field="next_step_kind"
             )
-        if decision.next_step_kind == "REPLAN" and not decision.change_refs:
+        if decision.next_step_kind in ROUTE_UPDATES and not decision.change_refs:
             yield DirectorProtocolError(
-                "REPLAN requires concrete change_refs", field="change_refs"
+                "Updating a route requires concrete change_refs", field="change_refs"
             )
 
     if len(decision.parallel_tasks) > 1:

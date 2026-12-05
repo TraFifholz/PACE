@@ -30,7 +30,7 @@ from pace.runtime.semantic import (
 )
 
 from .prompt_composer import build_instructions, build_prompt, skill_refs
-from .receipts import host_receipt_fields, normalize_author_receipt, output_names, validate_receipt
+from .receipts import host_receipt_fields, normalize_author_receipt, output_names, supplied_dependency, validate_receipt
 from .roles import (
     AUTHORS,
     CRITICS,
@@ -423,11 +423,14 @@ class RciPhaseRunner:
                      (path.is_file() and not path_has_symlink_component(root, path) and path.read_bytes().strip()))
             )
 
+        supplied = {ref for refs in normalized.values() for ref in refs}
+
         def normalize_receipt(payload):
             receipt = normalize_author_receipt(
                 payload,
                 own_outputs={*allowed_outputs, *new_findings()},
                 own_mechanism=_relative_ref(target_dir / "mechanism.md", root),
+                root=root if local_author else None, supplied=supplied,
             )
             # With no earlier mechanism to select, an explicit, supplied premise
             # remains a dependency of the new manuscript, not its revision parent.
@@ -623,11 +626,10 @@ class RciPhaseRunner:
                 value_4="\n".join(drafts),
             )
             before = dict(result.payload)
-            valid_dependencies = {
-                ref for ref in before.get("dependency_refs", ())
-                if any(ref in refs for refs in normalized.values())
-                and not is_rci_critic_material(ref)
-            } if normalizer else set()
+            original_dependencies = (supplied_dependency(root if local_author else None, ref, supplied)
+                                     for ref in before.get("dependency_refs", ()) if isinstance(ref, str))
+            valid_dependencies = {ref for ref in original_dependencies if ref in supplied
+                                  and not is_rci_critic_material(ref)} if normalizer else set()
             invalid_fields = {
                 row.get("json_pointer", "").strip("/").split("/")[0]
                 for row in result.diagnostics

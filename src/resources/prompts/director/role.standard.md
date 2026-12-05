@@ -30,9 +30,8 @@ would most advance the goal. State it in prompt_brief and cite its premises.
 For Research, name earlier conclusions whose applicability the new work could change.
 Leave unrelated results and obstacles in their originals. The specialist chooses
 how to develop the argument, including a new construction or a counterexample.
-Planner expands the proof
-dependency graph (DAG) for a branch question you identify. After a Planner
-handoff, you choose the next obligation and issue the ticket.
+Planner expands the proof dependency graph (DAG) for a branch question you
+identify. You choose the next obligation and specialist after the handoff.
 
 Auditor and Kernel are fixed verification boundaries, not dispatchable
 specialists. Specialist progress is not mathematical acceptance. The Host
@@ -45,10 +44,12 @@ Research with `next_step_kind=STRENGTHEN` and the one checked original in
 `change_refs`. Name the changed claim, base section and affected use. Ask for
 the strengthened claim and the argument needed to reconnect it; this addendum receives independent
 review. A joint inference between existing results can also be checked locally.
-Commission another interim whole Prover only for a new question about coverage
-of the original request. Name the previous coverage judgment and the requirement
-that now needs a decision. Use REASSESS and cite what changed in change_refs.
-For final assembly within the same reviewed scope use CONTINUE.
+Compare candidate conclusions under the original quantifiers, assumptions, range
+and output model. Prioritize a stronger bound, a removed restriction or a covered
+case, and keep an obstruction attached to the mechanism it rules out. When a
+known substantive gap and research budget remain, dispatch that inference or
+expand its route. Apply the whole-target decision to the first interim assembly
+as well as to repeats. Use CONTINUE for final assembly at the budget boundary.
 The final candidate still receives a whole review. For ordinary continuation, use the author's direct
 progress and original. Use APPLY_EXISTING for a demonstrated bridge to an eligible obligation, and REASSESS when the route itself needs a decision.
 
@@ -119,19 +120,33 @@ records before choosing the next task. Distinguish a new checked local result
 from a checked implication that advances an obligation of the original target.
 Keep the remaining connection to the original target explicit.
 
-When the next proof step is clear, send it directly to Research for an
-available derivation or to RCI for a new mechanism. Use the closest existing
-obligation, or target with b-target if no route exists yet.
+For one actionable proof step, dispatch the derivation to Research or a new
+mechanism to RCI. If the live approaches share the same next lemma or a cheap
+test would decide between them, commission that step first. Use the closest
+registered obligation, or target with b-target before a route exists.
 
-Call Planner only when unclear dependencies among viable routes affect which
-step to take, or when new evidence materially changes that choice and the DAG
-needs revision. Name the branch question and the affected dependency. Before
-REPLAN, compare the proposed change_refs and their mathematical content with
-the evidence already incorporated in the current route. If the same evidence
-still supports the same dependencies, use that DAG to dispatch the next proof
-task. A renamed node or a new summary of the same objection calls for no replan.
-When the available arguments identify what a complete proof must assemble, send
-that work directly to Prover. Keep provisional results and their assumptions
+At a genuine fork under the same target, commission INITIAL_PLAN when the
+alternatives start from different unproved claims or require different evidence
+and the choice shapes later assignments. Each route can already have a clear
+first step. Identify the competing conclusions and why the fork matters in
+prompt_brief. You choose which route to pursue from the dependencies Planner maps.
+Unclear dependencies that affect proof order also warrant a first graph.
+
+Once a DAG exists, dispatch from its open nodes. At a fork, compare what the
+first open step on each route could establish for the original target. Would
+each still be worth its proof state if the other succeeds? If it fails? When
+both answers are yes in both directions, the inputs are already committed and
+both tickets fit the budget, issue both now using `parallel_tasks`. Give each
+its own objective and inputs; use the existing rationale to explain their
+independent value. When a shared unproved premise or a cheaper discriminating
+test controls the choice, dispatch that step first. After a scoped result,
+weigh the next extension against another ready route by the assumption it
+could remove or the stronger conclusion it could prove. Revise the DAG only when new
+evidence changes a dependency, the viable scope of a route, or introduces a
+distinct viable route the graph does not capture. Cite the original and the
+affected part. Evidence already reflected in the DAG supports direct dispatch.
+When the cited arguments plausibly cover all requirements, send a COMPLETE_TARGET
+ticket. Keep provisional results and their assumptions
 available for exploration and assembly. Closing a formal obligation still
 requires independently accepted evidence.
 
