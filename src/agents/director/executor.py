@@ -19,7 +19,6 @@ from pace.agents.director.rounds import (
     _coerce_composer,
     _coerce_persisted_decision,
     _invoke,
-    _is_private_transport_path,
     _is_success_status,
     _read_json,
     _specialist_handoff,
@@ -50,7 +49,7 @@ from pace.artifacts.workspace import (
     _write_text_atomic as _write_text,
 )
 from pace.artifacts.workspace import (
-    is_call_path,
+    is_private_transport_path,
     path_has_symlink_component,
     stage_ref,
     work_ref,
@@ -379,6 +378,9 @@ class AssignmentExecutor:
                 self._round_ref(round_index, "assignment/task.json"),
                 decision,
                 refs,
+                director_context_ref=self._round_ref(
+                    snapshot_round or self.snapshot_round or round_index, "director_context.json",
+                ),
             )
             return (
                 *context["required_refs"],
@@ -603,7 +605,7 @@ class AssignmentExecutor:
                 # Commit prompt bytes before invoking an ordinary specialist.
                 # RCI instead owns an append-only internal phase graph and
                 # recovers from its committed assignment and outcome.
-                state = self._replace_state(
+                state = replace(
                     state,
                     pending_prompt_ref=prompt_ref,
                     last_composer_manifest_ref=manifest_ref,
@@ -620,7 +622,6 @@ class AssignmentExecutor:
                 recovered, specialist_value = self._recover_pending_specialist_value(
                     result_ref=result_ref,
                     output_ref=output_ref,
-                    agent_id=decision.agent_id,
                     round_index=round_index,
                     recovering=recovering and composer_checkpoint_committed,
                 )
@@ -721,9 +722,9 @@ class AssignmentExecutor:
                         self._require_run_local_file_ref(ref, field="published_ref")
                     )
             if decision.agent_id == "prover" and explicit_ref:
-                state = self._replace_state(state, candidate_ref=explicit_ref)
+                state = replace(state, candidate_ref=explicit_ref)
             specialist_succeeded = succeeded and bool(explicit_ref)
-            state = self._replace_state(
+            state = replace(
                 state,
                 phase=(
                     "VERIFY"
@@ -740,7 +741,7 @@ class AssignmentExecutor:
                 diagnostics_ref="",
             )
             if stable_refs:
-                state = self._replace_state(
+                state = replace(
                     state,
                     completed_result_refs=(
                         *state.completed_result_refs,
@@ -800,7 +801,6 @@ class AssignmentExecutor:
         *,
         result_ref: str,
         output_ref: str,
-        agent_id: str,
         round_index: int,
         recovering: bool,
     ) -> tuple[bool, Mapping[str, Any] | None]:
@@ -817,7 +817,7 @@ class AssignmentExecutor:
             raise DirectorLedEngineError(
                 "pending specialist agent_result.json (result_ref) must not be a symlink"
             )
-        if result_path.exists() or result_path.is_symlink():
+        if result_path.exists():
             normalized_result_ref = self._require_round_local_file_ref(
                 result_ref,
                 field="pending specialist result_ref",
@@ -964,39 +964,37 @@ class AssignmentExecutor:
         from pace.agents.prompt_composer import append_skill_catalog
         from pace.runtime.prompts import standard_workflow
 
-        composer_record = self._compose_specialist(
-            decision=decision,
-            spec=spec,
-            context=context,
-            round_index=round_index,
-            manifest_ref=manifest_ref,
-            prompt_ref=prompt_ref,
-            assembly=assembly,
-            input_refs=input_refs,
-        )
-        draft_map = self.workdir / context["output_ref"]
-        draft_map = draft_map.parent / "recovery_drafts.json"
+        composer_record = _coerce_composer(_invoke(
+            self.composer,
+            {
+                "workdir": self.workdir,
+                "decision": decision,
+                "agent_spec": spec,
+                "context": context,
+                "target_contract_id": context["target_contract_id"],
+                "round_index": round_index,
+                "output_ref": context["output_ref"],
+                "manifest_ref": manifest_ref,
+                "prompt_ref": prompt_ref,
+                "assembly": assembly,
+                "input_refs": input_refs,
+            },
+        ))
+        final_prompt = composer_record.final_prompt
+        draft_map = (self.workdir / context["output_ref"]).with_name("recovery_drafts.json")
         if draft_map.is_file():
-            composer_record = PromptComposerResult(
-                final_prompt=composer_record.final_prompt
-                + "\nUnverified partial drafts from interrupted attempts: "
-                + draft_map.read_text(),
-                call_id=composer_record.call_id,
-            )
+            final_prompt += "\nUnverified partial drafts from interrupted attempts: " + draft_map.read_text()
         # Add discovery after composition so it reaches the actual specialist,
         # even when the Composer condenses its inputs. Committed prompts above
         # are restored byte-for-byte; RCI owns its phase-specific resources.
         if decision.agent_id != "rci":
-            composer_record = PromptComposerResult(
-                final_prompt=append_skill_catalog(
-                    composer_record.final_prompt,
-                    workdir=self.workdir,
-                    on_demand=decision.agent_id == "research" and standard_workflow(self.workdir),
-                ),
-                call_id=composer_record.call_id,
+            final_prompt = append_skill_catalog(
+                final_prompt,
+                workdir=self.workdir,
+                on_demand=decision.agent_id == "research" and standard_workflow(self.workdir),
             )
-        _validate_composer_prompt(composer_record.final_prompt, source="task prompt")
-        _write_text(prompt_path, composer_record.final_prompt)
+        _validate_composer_prompt(final_prompt, source="task prompt")
+        _write_text(prompt_path, final_prompt)
         _write_json(
             manifest_path,
             {
@@ -1016,37 +1014,7 @@ class AssignmentExecutor:
                 "assembly_source": "template",
             },
         )
-        return composer_record
-
-    def _compose_specialist(
-        self,
-        *,
-        decision,
-        spec,
-        context,
-        round_index,
-        manifest_ref,
-        prompt_ref,
-        assembly,
-        input_refs,
-    ):
-        composer_value = _invoke(
-            self.composer,
-            {
-                "workdir": self.workdir,
-                "decision": decision,
-                "agent_spec": spec,
-                "context": context,
-                "target_contract_id": context["target_contract_id"],
-                "round_index": round_index,
-                "output_ref": context["output_ref"],
-                "manifest_ref": manifest_ref,
-                "prompt_ref": prompt_ref,
-                "assembly": assembly,
-                "input_refs": input_refs,
-            },
-        )
-        return _coerce_composer(composer_value)
+        return replace(composer_record, final_prompt=final_prompt)
 
     def _run_verifier(
         self,
@@ -1074,6 +1042,7 @@ class AssignmentExecutor:
             committed_verification_ref = str(state.last_verification_ref or "").strip()
             pending_request_ref = str(state.pending_verifier_request_ref or "").strip()
 
+            restore = False
             if committed_verification_ref:
                 # A committed verification is authoritative only when state
                 # names the canonical envelope.  A pending request marker and
@@ -1091,26 +1060,8 @@ class AssignmentExecutor:
                     raise DirectorLedEngineError(
                         "last_verification_ref differs from the current round"
                     )
-                persisted = _read_json(self.workdir / committed_verification_ref)
-                value = _validate_verification_checkpoint(
-                    persisted,
-                    expected_round_index=state.round_index,
-                    expected_specialist_result_ref=state.last_specialist_result_ref,
-                )
-                return self._apply_verifier_value(
-                    state,
-                    value,
-                    resolved=resolve_verification(
-                        self.workdir,
-                        value,
-                        target_contract_id=state.target_contract_id,
-                        candidate_ref=state.candidate_ref,
-                    ),
-                    verification_ref=committed_verification_ref,
-                    context=context,
-                )
-
-            if pending_request_ref:
+                restore = True
+            elif pending_request_ref:
                 # Recovery may reuse a verifier envelope only after the Host
                 # committed this exact request binding in state.  A file at
                 # the generated path alone is not sufficient: the specialist
@@ -1147,24 +1098,7 @@ class AssignmentExecutor:
                         raise DirectorLedEngineError(
                             "uncommitted verification checkpoint exists"
                         )
-                    persisted = _read_json(verification_path)
-                    value = _validate_verification_checkpoint(
-                        persisted,
-                        expected_round_index=state.round_index,
-                        expected_specialist_result_ref=state.last_specialist_result_ref,
-                    )
-                    return self._apply_verifier_value(
-                        state,
-                        value,
-                        resolved=resolve_verification(
-                            self.workdir,
-                            value,
-                            target_contract_id=state.target_contract_id,
-                            candidate_ref=state.candidate_ref,
-                        ),
-                        verification_ref=verification_ref,
-                        context=context,
-                    )
+                    restore = True
             else:
                 # No Host request has been committed for this handoff.  Any
                 # pre-existing request or envelope therefore belongs to an
@@ -1207,22 +1141,29 @@ class AssignmentExecutor:
                 # Persist the marker only after the request bytes are durable.
                 # A crash before this state write leaves the request
                 # uncommitted and recovery will refuse both files.
-                state = self._replace_state(
+                state = replace(
                     state,
                     pending_verifier_request_ref=request_ref,
                 )
                 self._persist_state(state)
-            value = _invoke(
-                self.verifier,
-                {
-                    "workdir": self.workdir,
-                    "decision": decision,
-                    "context": context,
-                    "result": result_record,
-                    "result_ref": result_ref,
-                    "round_index": state.round_index,
-                },
-            )
+            if restore:
+                value = _validate_verification_checkpoint(
+                    _read_json(verification_path),
+                    expected_round_index=state.round_index,
+                    expected_specialist_result_ref=result_ref,
+                )
+            else:
+                value = _invoke(
+                    self.verifier,
+                    {
+                        "workdir": self.workdir,
+                        "decision": decision,
+                        "context": context,
+                        "result": result_record,
+                        "result_ref": result_ref,
+                        "round_index": state.round_index,
+                    },
+                )
             resolved = resolve_verification(
                 self.workdir,
                 value,
@@ -1231,43 +1172,32 @@ class AssignmentExecutor:
             )
             if resolved["status"] == "VERIFIER_ERROR":
                 raise DirectorLedEngineError("verifier_interface_failed")
-            checkpoint = {
-                "schema_version": DIRECTOR_LED_ROUND_SCHEMA_VERSION,
-                "round_index": state.round_index,
-                "specialist_result_ref": result_ref,
-                "verification": value,
-            }
-            _write_json(self.workdir / verification_ref, checkpoint)
-            value = _validate_verification_checkpoint(
-                _read_json(self.workdir / verification_ref),
-                expected_round_index=state.round_index,
-                expected_specialist_result_ref=state.last_specialist_result_ref,
-            )
-            return self._apply_verifier_value(
-                state,
-                value,
-                resolved=resolved,
-                verification_ref=verification_ref,
-                context=context,
-            )
+            if not restore:
+                checkpoint = {
+                    "schema_version": DIRECTOR_LED_ROUND_SCHEMA_VERSION,
+                    "round_index": state.round_index,
+                    "specialist_result_ref": result_ref,
+                    "verification": value,
+                }
+                _write_json(verification_path, checkpoint)
+                _validate_verification_checkpoint(
+                    _read_json(verification_path),
+                    expected_round_index=state.round_index,
+                    expected_specialist_result_ref=state.last_specialist_result_ref,
+                )
+            return self._apply_verification(state, resolved, verification_ref)
         except Exception as exc:
             return self._fail_round(state, state.round_index, "VERIFY", exc)
 
-    def _apply_verifier_value(
-        self,
-        state: DirectorLedState,
-        value: Any,
-        *,
-        resolved: Mapping[str, Any],
-        verification_ref: str,
-        context: Mapping[str, Any],
+    def _apply_verification(
+        self, state: DirectorLedState, resolved: Mapping[str, Any], verification_ref: str
     ) -> DirectorLedState:
         if research_memory_enabled(self.workdir) and standard_research(self.workdir):
             # The durable verifier envelope is restored before this step on resume.
             self.reporter(state.last_specialist_result_ref)
             if self.commit_progress and self.commit_memory_callback is not None:
                 self.commit_memory_callback(workdir=self.workdir, result_refs=(state.last_specialist_result_ref,))
-        state = self._replace_state(
+        state = replace(
             state,
             phase="DIRECTOR",
             pending_verifier_request_ref="",
@@ -1275,7 +1205,7 @@ class AssignmentExecutor:
         )
         verification_status = resolved["status"]
         if verification_status == "PASS":
-            state = self._replace_state(
+            state = replace(
                 state,
                 phase="FINALIZE",
                 terminal_result="PASS",
@@ -1300,16 +1230,13 @@ class AssignmentExecutor:
             stage="verification",
             round_index=state.round_index,
             status="completed" if verification_status == "PASS" else "needs_work",
-            notice="candidate_checked"
-            if verification_status == "PASS"
-            else "candidate_repair"
-            if state.phase == "DIRECTOR"
-            else "candidate_unresolved",
+            notice="candidate_checked" if verification_status == "PASS" else "candidate_repair",
         )
         return state
 
     def after_candidate_pass(
-        self, state: DirectorLedState, *, candidates: tuple[str, ...], reserved_through: int
+        self, state: DirectorLedState, *, candidates: tuple[str, ...], reserved_through: int,
+        unseen_material: bool = False,
     ) -> DirectorLedState:
         """Keep the verdict at its own round; resume scheduling at the last reserved slot."""
         from pace.runtime.prompts import standard_workflow
@@ -1320,7 +1247,7 @@ class AssignmentExecutor:
             state,
             accepted_candidate_refs=(*state.accepted_candidate_refs, *candidates),
         )
-        if state.proof_states_used >= state.max_proof_states or (
+        if (state.proof_states_used >= state.max_proof_states and not unseen_material) or (
             self.max_rounds is not None and reserved_through >= self.max_rounds
         ):
             return state
@@ -1353,7 +1280,7 @@ class AssignmentExecutor:
             self.workdir / diagnostic_ref,
             diagnostic,
         )
-        next_state = self._replace_state(
+        next_state = replace(
             state,
             round_index=max(state.round_index, safe_round),
             phase="FAILED",
@@ -1413,9 +1340,7 @@ class AssignmentExecutor:
         if not normalized:
             return ""
         normalized_path = Path(normalized)
-        if is_call_path(normalized_path):
-            return ""
-        if normalized_path.name.startswith("private_"):
+        if is_private_transport_path(normalized_path):
             return ""
         try:
             lexical = self.workdir / normalized
@@ -1428,7 +1353,7 @@ class AssignmentExecutor:
             # A stable handoff must remain inside this run.  This also rejects
             # a public-looking symlink whose target is outside the workspace.
             return ""
-        if _is_private_transport_path(canonical_relative):
+        if is_private_transport_path(canonical_relative):
             return ""
         if not canonical.is_file():
             return ""
@@ -1447,8 +1372,7 @@ class AssignmentExecutor:
         path = Path(raw)
         if (
             _unsafe_ref_syntax(raw)
-            or is_call_path(path)
-            or path.name.startswith("private_")
+            or is_private_transport_path(path)
         ):
             raise DirectorLedEngineError(
                 f"{field} must be a public relative workspace reference"
@@ -1467,7 +1391,7 @@ class AssignmentExecutor:
             canonical_relative = resolved.relative_to(workspace_root)
         except (OSError, RuntimeError, ValueError) as exc:
             raise DirectorLedEngineError(f"{field} escapes the run workspace") from exc
-        if _is_private_transport_path(canonical_relative):
+        if is_private_transport_path(canonical_relative):
             raise DirectorLedEngineError(
                 f"{field} points to a private or transport artifact"
             )
@@ -1536,8 +1460,3 @@ class AssignmentExecutor:
             )
         _write_json(self.state_path, state.to_json())
         return state
-
-    def _replace_state(
-        self, state: DirectorLedState, **changes: Any
-    ) -> DirectorLedState:
-        return replace(state, **changes)

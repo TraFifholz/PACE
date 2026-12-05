@@ -20,11 +20,11 @@ from pace.artifacts.delivery_pause import delivery_pause
 from pace.artifacts.events import write_call_summary
 from pace.artifacts.workspace import (
     RunWorkspace,
-    is_call_path,
+    is_private_transport_path,
     path_has_symlink_component,
     work_ref,
 )
-from pace.contracts.problem.loader import Problem
+from pace.contracts.problem.loader import Problem, canonical_problem_text
 from pace.contracts.proof.binding import (
     ProofBindingError,
     load_active_target,
@@ -95,7 +95,23 @@ def finalize_director_led(
         )
 
     artifact_refs = _context_refs(ws, state, state_ref, target_available)
-    candidate_state = _last_candidate_state(ws, state)
+    selection = None
+    can_resolve = not state_error and not target_error and target_identity_valid
+    for candidate in _candidate_states(ws, state):
+        chain: dict[str, Any] = {}
+        chain_error = ""
+        if can_resolve:
+            try:
+                chain = _resolve_chain(ws, candidate, canonical_target=target, target_id=target_id)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                chain_error = str(exc) or type(exc).__name__
+        if selection is None or (
+            chain.get("pass_chain") and (chain["target_complete"] or not selection[1].get("pass_chain"))
+        ):
+            selection = candidate, chain, chain_error
+        if not can_resolve or chain.get("target_complete"):
+            break
+    candidate_state, chain, chain_error = selection or (None, {}, "")
     if candidate_state is not None and _existing_safe_ref(
         root, candidate_state.candidate_ref
     ):
@@ -104,29 +120,6 @@ def finalize_director_led(
             artifact_refs["candidate_verification"] = (
                 candidate_state.last_verification_ref
             )
-    chain: dict[str, Any] = {}
-    chain_error = ""
-    if (
-        not state_error
-        and not target_error
-        and target_identity_valid
-        and candidate_state is not None
-    ):
-        try:
-            chain = _resolve_chain(
-                ws,
-                candidate_state,
-                canonical_target=target,
-                target_id=target_id,
-            )
-        except (
-            DirectorLedFinalizationError,
-            ProofBindingError,
-            OSError,
-            ValueError,
-        ) as exc:
-            chain_error = str(exc) or type(exc).__name__
-
     verification_failure = chain.get("verification_failure", {})
     requested_result = str(state.terminal_result or "").upper()
     state_phase = str(state.phase or "")
@@ -236,6 +229,7 @@ def finalize_director_led(
             "completed_with_operational_error" if operational_error else "completed"
         ),
         "result": terminal_result,
+        "target_complete": terminal_pass and chain["target_complete"],
         # Preserve the verifier's target-relative answer polarity.  The
         # Director never chooses this value; it is projected only from the
         # resolved canonical final_result after the Auditor/Kernel chain has
@@ -361,7 +355,7 @@ def _check_problem_file(ws: RunWorkspace, problem: Problem) -> str:
     # The pipeline commits the literal problem as UTF-8 with LF line endings
     # and exactly one terminal newline.  Normalize the supplied value the same
     # way before comparing it with an existing checkpoint.
-    expected = _canonical_problem_text(problem.text)
+    expected = canonical_problem_text(problem.text)
     if not path.is_file():
         return "canonical problem.md is missing"
     try:
@@ -523,54 +517,63 @@ def _resolve_chain(
         }
     return {
         "pass_chain": resolved["status"] == "PASS",
+        "target_complete": resolved["target_complete"],
         "answer_mode": resolved["final_result"]["answer_mode"],
         "proof_binding": resolved["proof_binding"],
         "artifact_refs": resolved["artifact_refs"],
     }
 
 
-def _last_candidate_state(
-    ws: RunWorkspace, state: DirectorLedState
-) -> DirectorLedState | None:
-    # PASS must retain its exact winning binding, never choose a later sibling.
+def _candidate_states(ws: RunWorkspace, state: DirectorLedState):
+    """Yield accepted rounds newest first, or the latest attempt for diagnostics."""
     passed = state.accepted_candidate_refs if state.terminal_result == "PASS" else ()
     if state.terminal_result == "PASS" and not passed:
-        return state
+        yield state  # Older checkpoints carry the accepted binding directly.
+        return
     candidates = []
-    refs = state.completed_result_refs
+    completed = set(state.completed_result_refs)
     if passed:
-        owner = str(Path(passed[-1]).with_name("agent_result.json"))
-        refs = (owner,) if owner in refs else ()
-    for ref in refs:
+        sources = ((str(Path(ref).with_name("agent_result.json")), ref) for ref in reversed(passed))
+    else:
+        sources = ((ref, "") for ref in state.completed_result_refs)
+    for ref, accepted_ref in sources:
+        if ref not in completed:
+            continue
         if Path(ref).name != "agent_result.json" or not _existing_safe_ref(
             ws.root, ref
         ):
             continue
-        result = _read_object(ws.root / ref)
         round_dir = Path(ref).parent
         assignment_ref = (round_dir / "assignment/task.json").as_posix()
-        assignment = _read_object(ws.root / assignment_ref)
+        if not _existing_safe_ref(ws.root, assignment_ref):
+            continue
+        try:
+            result = _read_object(ws.root / ref)
+            assignment = _read_object(ws.root / assignment_ref)
+        except (OSError, ValueError):
+            continue
         if (
             assignment.get("agent_id") == "prover"
             and result.get("status") == "SUCCEEDED"
-            and (not passed or result.get("deliverable_ref") == passed[-1])
+            and (not accepted_ref or result.get("deliverable_ref") == accepted_ref)
         ):
-            candidates.append(
-                (int(assignment["round_index"]), ref, result, assignment_ref)
+            round_state = replace(
+                state,
+                round_index=int(assignment["round_index"]),
+                candidate_ref=result["deliverable_ref"],
+                last_specialist_result_ref=ref,
+                last_assignment_ref=assignment_ref,
+                last_directive_ref=f"{round_dir}/director_decision.json",
+                last_verification_ref=f"{round_dir}/verification/verification.json",
             )
-    if not candidates:
-        return state if state.candidate_ref and not passed else None
-    index, ref, result, assignment_ref = max(candidates, key=lambda item: item[0])
-    prefix = Path(ref).parent.as_posix()
-    return replace(
-        state,
-        round_index=index,
-        candidate_ref=result["deliverable_ref"],
-        last_specialist_result_ref=ref,
-        last_assignment_ref=assignment_ref,
-        last_directive_ref=f"{prefix}/director_decision.json",
-        last_verification_ref=f"{prefix}/verification/verification.json",
-    )
+            if passed:
+                yield round_state
+            else:
+                candidates.append(round_state)
+    if candidates:
+        yield max(candidates, key=lambda item: item.round_index)
+    elif not passed and state.candidate_ref:
+        yield state
 
 
 def _default_reason(
@@ -654,7 +657,7 @@ def _safe_workspace_path(
         relative = resolved.relative_to(root_path)
     except (OSError, RuntimeError, ValueError):
         return None
-    if _is_private_transport_path(relative):
+    if is_private_transport_path(relative):
         return None
     if require_file and not resolved.is_file():
         return None
@@ -693,7 +696,7 @@ def _safe_write_path(root: Path, ref: str, label: str) -> Path:
         raise DirectorLedFinalizationError(
             f"{label} escapes the run workspace: {normalized}"
         ) from exc
-    if _is_private_transport_path(relative):
+    if is_private_transport_path(relative):
         raise DirectorLedFinalizationError(
             f"{label} points to a private or transport artifact"
         )
@@ -712,21 +715,7 @@ def _is_safe_ref(ref: str) -> bool:
         or "." in path.parts
     ):
         return False
-    if is_call_path(path):
-        return False
-    if path.name.startswith("private_"):
-        return False
-    return True
-
-
-def _is_private_transport_path(path: Path) -> bool:
-    return is_call_path(path) or path.name.startswith("private_")
-
-
-def _canonical_problem_text(value: Any) -> str:
-    return (
-        str(value or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
-    )
+    return not is_private_transport_path(path)
 
 
 def _read_object(path: Path) -> dict[str, Any]:

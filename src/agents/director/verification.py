@@ -26,7 +26,7 @@ from pace.agents.director.verification_round import (
 from pace.artifacts.context import stage_verified_progress
 from pace.artifacts.workspace import (
     RunWorkspace,
-    is_call_path,
+    is_private_transport_path,
     path_has_symlink_component,
     work_ref,
 )
@@ -589,11 +589,6 @@ def _candidate_ref(root: Path, result: Mapping[str, Any]) -> str:
     if not isinstance(candidate, str) or not candidate.strip():
         raise DirectorVerifierError("Prover result has no deliverable_ref")
     ref = candidate.strip().replace("\\", "/")
-    _ensure_relative_ref(ref, "deliverable_ref")
-    if Path(ref).name.startswith("private_"):
-        raise DirectorVerifierError(
-            "Prover deliverable_ref points to a private transport artifact"
-        )
     _resolve_file(root, ref, "deliverable_ref")
     return ref
 
@@ -683,51 +678,24 @@ def _ensure_relative_ref(value: str, field: str) -> None:
         or PureWindowsPath(str(value or "")).is_absolute()
         or "." in path.parts
         or ".." in path.parts
-        or is_call_path(path)
-        or path.name.startswith("private_")
+        or is_private_transport_path(path)
     ):
         raise DirectorVerifierError(
             f"{field} must be a public relative workspace reference"
         )
 
 
-def _is_private_transport_path(path: Path) -> bool:
-    return is_call_path(path) or path.name.startswith("private_")
-
-
 def _resolve_file(root: Path, ref: str, field: str) -> Path:
-    normalized = str(ref or "").strip().replace("\\", "/")
-    _ensure_relative_ref(normalized, field)
-    root_path = Path(root).resolve()
-    path = _safe_output_path(root_path, normalized, field)
-    try:
-        relative = path.relative_to(root_path)
-    except ValueError as exc:
-        raise DirectorVerifierError(f"{field} escapes the run workspace") from exc
-    if _is_private_transport_path(relative):
-        raise DirectorVerifierError(
-            f"{field} points to a private or transport artifact"
-        )
+    path = _safe_output_path(root, ref, field)
     if not path.is_file():
-        raise DirectorVerifierError(f"{field} does not name a file: {normalized}")
+        raise DirectorVerifierError(f"{field} does not name a file: {ref}")
     return path
 
 
 def _resolve_optional_file(root: Path, ref: str, field: str) -> Path | None:
     """Resolve an optional artifact with the same real-path boundary as required files."""
 
-    normalized = str(ref or "").strip().replace("\\", "/")
-    _ensure_relative_ref(normalized, field)
-    root_path = Path(root).resolve()
-    path = _safe_output_path(root_path, normalized, field)
-    try:
-        relative = path.relative_to(root_path)
-    except ValueError as exc:
-        raise DirectorVerifierError(f"{field} escapes the run workspace") from exc
-    if _is_private_transport_path(relative):
-        raise DirectorVerifierError(
-            f"{field} points to a private or transport artifact"
-        )
+    path = _safe_output_path(root, ref, field)
     return path if path.is_file() else None
 
 
@@ -747,7 +715,7 @@ def _safe_output_path(root: Path, ref: str, field: str) -> Path:
         raise DirectorVerifierError(
             f"{field} escapes the run workspace: {normalized}"
         ) from exc
-    if _is_private_transport_path(relative):
+    if is_private_transport_path(relative):
         raise DirectorVerifierError(
             f"{field} points to a private or transport artifact"
         )

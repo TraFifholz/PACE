@@ -403,11 +403,6 @@ def commit_research_memory(root: Path, result_refs=None) -> None:
                 branch_id=record["branch_id"],
             )
 
-    route = index.get("current_route")
-    if route:
-        path = root / work_ref(root, "state/current_route.json")
-        if not path.is_file() or json.loads(path.read_text()) != route:
-            _write_json_atomic(path, route)
     refresh_application_memory(root)
 
 
@@ -565,7 +560,7 @@ def whole_proof_reviews(
             target_contract_id=read_json(root, index["target"]["ref"])["contract_id"],
         )
         return {}, (
-            resolved["status"] == "PASS" and resolved["auditor"].get("target_complete") is True
+            resolved["target_complete"]
             and resolved["binding"]["target_contract_ref"] == index["target"]["ref"]
         )
 
@@ -614,8 +609,7 @@ def whole_proof_reviews(
             and resolved["binding"]["target_contract_ref"] == index["target"]["ref"]
         ):
             routes.update(dict.fromkeys(keys, receipt["verification_binding_ref"]))
-            if resolved["auditor"].get("target_complete") is True:
-                target_complete = True
+            target_complete |= resolved["target_complete"]
     return routes, target_complete
 
 

@@ -10,7 +10,7 @@ from typing import Any
 from pace.agents.prompt_composer import render_role_task
 from pace.agents.roles import SemanticRoleSpec, run_semantic_role
 from pace.artifacts.workspace import RunWorkspace, work_ref
-from pace.contracts.problem.loader import Problem
+from pace.contracts.problem.loader import Problem, canonical_problem_text, normalize_newlines
 from pace.contracts.problem.target import (
     SCHEMA_VERSION as TARGET_CONTRACT_SCHEMA_VERSION,
 )
@@ -46,7 +46,7 @@ def run_problem_orientation(
 
     root = Path(workdir)
     workspace = RunWorkspace(root=root, problem_id=problem.problem_id)
-    text = _normalize_newlines(problem.text).rstrip("\n") + "\n"
+    text = canonical_problem_text(problem.text)
     checkpoint_ref = work_ref(root, "state/orientation_state.json")
     checkpoint_path = root / checkpoint_ref
     from pace.artifacts.workspace import path_has_symlink_component
@@ -272,7 +272,7 @@ def run_problem_orientation(
                     assessment, stage="PROBLEM_ORIENTATION_BRIEF"
                 ),
             }
-        elif isinstance(assessment, SemanticRepresentationFailure):
+        if isinstance(assessment, SemanticRepresentationFailure):
             if brief_only:
                 return {
                     "stage_status": "SEMANTIC_FAILED",
@@ -379,7 +379,7 @@ def build_problem_extraction_prompt(
         "source_lines": [
             {"line": index, "text": line}
             for index, line in enumerate(
-                _normalize_newlines(problem_text).splitlines(), 1
+                normalize_newlines(problem_text).splitlines(), 1
             )
         ],
     }
@@ -420,7 +420,7 @@ def problem_extraction_output_schema(
 def validate_problem_extraction_payload(
     problem_text: str, payload: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    lines = _normalize_newlines(problem_text).splitlines(keepends=True)
+    lines = normalize_newlines(problem_text).splitlines(keepends=True)
     errors: list[dict[str, Any]] = []
     seen: set[tuple[int, int]] = set()
     target_rows = _rows(payload.get("target_clauses"))
@@ -498,10 +498,6 @@ def _int(value: Any) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
-
-
-def _normalize_newlines(value: Any) -> str:
-    return str(value or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 _PROBLEM_EXTRACTION_ROLE = SemanticRoleSpec(

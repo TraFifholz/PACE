@@ -180,6 +180,11 @@ def is_call_path(path: Path) -> bool:
     return "calls" in path.parts
 
 
+def is_private_transport_path(path: Path) -> bool:
+    """Exclude call traces and private transport files from public handoffs."""
+    return is_call_path(path) or path.name.startswith("private_")
+
+
 def sanitize_id(raw: str) -> str:
     text = raw.strip().replace("\\", "/")
     parts: list[str] = []

@@ -45,6 +45,11 @@ class FinalReportEnvelope:
         run_status = str(report.get("run_status") or "")
         result = str(report.get("result") or "")
         cls._validate_terminal_values(run_status, result)
+        if "target_complete" in report and (
+            not isinstance(report["target_complete"], bool)
+            or (report["target_complete"] and result != "PASS")
+        ):
+            raise FinalReportEnvelopeError("target_complete must be boolean and requires PASS when true")
         refs = report.get("artifact_refs")
         if not isinstance(refs, dict):
             raise FinalReportEnvelopeError(

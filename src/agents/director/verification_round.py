@@ -18,7 +18,7 @@ from pace.artifacts.calls import update_agent_call_deliverable
 from pace.artifacts.events import publish_progress
 from pace.artifacts.workspace import (
     _write_json_atomic,
-    is_call_path,
+    is_private_transport_path,
     path_has_symlink_component,
     work_ref,
 )
@@ -515,8 +515,7 @@ def _write_workspace_json(
         or path.is_absolute()
         or "." in path.parts
         or ".." in path.parts
-        or is_call_path(path)
-        or path.name.startswith("private_")
+        or is_private_transport_path(path)
     ):
         raise ValueError(f"{field} must be a public relative workspace reference")
 

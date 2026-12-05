@@ -52,7 +52,7 @@ pace problems --output outputs
 pace problems --output outputs --json
 ```
 
-Read `work/turnNNN/final_report.json` for the recorded mathematical result and evidence references. Read `result` with `answer_mode` and the original verifier records. `run_status` describes execution separately from mathematical acceptance. Auditor and Kernel provide model-based natural-language review.
+Read `work/turnNNN/final_report.json` for the recorded mathematical result and evidence references. A `PASS` records an accepted candidate. `target_complete` is true when the accepted candidate resolves the full original target. A permitted partial result can pass with `target_complete: false`. Read `answer_mode` and the original verifier records for the exact result. `run_status` describes execution separately from mathematical acceptance. Auditor and Kernel provide model-based natural-language review.
 
 `results/findings/README.md` and `archive.md` index the independently checked manuscripts. Original findings and their exact verification scope accumulate across turns. Rejected drafts remain outside that archive and their review records remain available to the Director for repair.
 
@@ -219,7 +219,7 @@ whole candidate after a completed audit, including an audit that finds a gap.
 Both variants reuse the decisions already completed for the same bound scope.
 
 In new standard research turns, Planner records changed obligations and their dependencies.
-The Host fills in the assigned route and branch. A shared statement and scope passage needs one locator.
+The Host fills in the assigned route and branch. Planner may edit the assigned IDs and add nodes on that branch. Other nodes can be referenced as dependencies. A shared statement and scope passage needs one locator.
 RCI sends a finished mechanism for independent review with `SUBMIT_MECHANISM`; a proposal that
 still needs mathematical feedback goes to Critic. Prover hands over one candidate with a
 dependency manifest pinned at dispatch. A later catalogue update preserves the selected original and verification receipt on resume. Auditor classifies its target coverage as complete, permitted

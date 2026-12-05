@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,9 @@ from pace.contracts.research.director_protocol import (
     DIRECTOR_PROTOCOL_SCHEMA_VERSION,
     DISPATCHABLE_AGENT_IDS,
     DirectorAction,
-    DirectorDecision,
+    director_dispatch_budget_errors,
+    director_obligation_errors,
+    needs_assembly,
     validate_director_reference_bindings,
     validate_director_stop,
 )
@@ -572,13 +575,14 @@ class DirectorLedEngine(AssignmentExecutor):
                     self.workdir,
                     self._director_input_refs(state),
                     state.completed_result_refs,
-                    assembling=proof_states_remaining == 0
+                    assembling=research_rounds_remaining == 1 or proof_states_remaining == 0
                     or bool(state.last_verification_ref),
                 )
                 inputs.update(
                     proof_states_remaining=proof_states_remaining,
                     research_rounds_remaining=research_rounds_remaining,
                 )
+                obligation_branches = inputs["obligation_branches"]
                 if state.accepted_candidate_refs:
                     candidate = state.accepted_candidate_refs[-1]
                     inputs["accepted_candidate_ref"] = candidate
@@ -604,6 +608,8 @@ class DirectorLedEngine(AssignmentExecutor):
                         "required_refs",
                         "archive_refs",
                     }:
+                        if key in {"routes", "has_math_handoff", "obligation_branches", "recent_math_refs"} and key not in saved_inputs:
+                            continue  # Older pending calls retain their original request.
                         if inputs[key] != saved_inputs[key]:
                             raise DirectorLedEngineError(
                                 f"saved Director input changed: {key}"
@@ -615,11 +621,21 @@ class DirectorLedEngine(AssignmentExecutor):
                 def save_decision(payload):
                     accepted = _coerce_decision(payload)
                     validate_director_reference_bindings(accepted, self.workdir)
-                    validate_director_stop(
-                        accepted,
-                        proof_states_remaining=proof_states_remaining,
-                        research_rounds_remaining=research_rounds_remaining,
-                    )
+                    for task in (accepted, *accepted.parallel_tasks):
+                        scope_error = next(director_obligation_errors(
+                            task, inputs["obligation_versions"], obligation_branches,
+                        ), None)
+                        if scope_error:
+                            raise scope_error
+                    budget = {
+                        "proof_states_remaining": proof_states_remaining,
+                        "research_rounds_remaining": research_rounds_remaining,
+                        "reserve_for_assembly": inputs.get("has_math_handoff", False) and needs_assembly(inputs),
+                    }
+                    validate_director_stop(accepted, **budget)
+                    budget_error = next(director_dispatch_budget_errors(accepted, **budget), None)
+                    if budget_error:
+                        raise budget_error
                     _write_json(
                         self.workdir / directive_ref,
                         {
@@ -698,7 +714,9 @@ class DirectorLedEngine(AssignmentExecutor):
                 publish_progress(self.workdir, task_id=f"round-{round_index:04d}-director",
                                  stage="director", status="completed", round_index=round_index)
                 return state
-            self._check_task_budget((decision,), state)
+            if decision.proof_state_cost > proof_states_remaining:
+                # A decision committed by an earlier release can bypass receipt validation.
+                raise DirectorBudgetExhausted("insufficient proof states for this dispatch")
             assignment_ref = self._round_ref(round_index, "assignment/task.json")
             output_ref = self._default_output_ref(decision.agent_id, round_index)
             if recovering and (self.workdir / assignment_ref).is_file():
@@ -728,11 +746,10 @@ class DirectorLedEngine(AssignmentExecutor):
                     **self._context_binding(round_index),
                 },
             )
-            state = self._replace_state(
+            state = replace(
                 state,
                 round_index=round_index,
-                proof_states_used=state.proof_states_used
-                + self._proof_state_cost(decision, state),
+                proof_states_used=state.proof_states_used + decision.proof_state_cost,
                 phase="PENDING_SPECIALIST",
                 pending_dispatch_ref=directive_ref,
                 pending_prompt_ref="",
@@ -814,20 +831,6 @@ class DirectorLedEngine(AssignmentExecutor):
                 ]
                 refs.append(verification.get("repair_context_ref", ""))
         return _unique_strings(ref for ref in refs if isinstance(ref, str) and ref)
-
-    def _proof_state_cost(
-        self, decision: DirectorDecision, state: DirectorLedState
-    ) -> int:
-        if decision.action is not DirectorAction.DISPATCH:
-            return 0
-        return 1 if decision.agent_id in {"research", "rci"} else 0
-
-    def _check_task_budget(
-        self, tasks: tuple[DirectorDecision, ...], state: DirectorLedState
-    ) -> None:
-        cost = sum(self._proof_state_cost(task, state) for task in tasks)
-        if state.proof_states_used + cost > state.max_proof_states:
-            raise DirectorBudgetExhausted("insufficient proof states for this batch")
 
     def _result(self, state: DirectorLedState) -> DirectorLedRunResult:
         return DirectorLedRunResult(

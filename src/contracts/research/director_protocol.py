@@ -31,6 +31,7 @@ ROUTE_UPDATES = {"REPLAN", "REVISE_ROUTE", "REWRITE_ROUTE"}
 DIRECTOR_ACTIONS = frozenset({"DISPATCH", "STOP"})
 DIRECTOR_STOP_REASONS = frozenset({"BUDGET_EXHAUSTED", "NO_ACTIONABLE_TASK"})
 MAX_SURVEY_CALLS = 4
+PROOF_STATE_AGENT_IDS = frozenset({"research", "rci"})
 DISPATCHABLE_AGENT_IDS = frozenset(
     {"framer", "planner", "survey", "rci", "research", "prover"}
 )
@@ -103,6 +104,10 @@ class DirectorDecision:
     change_refs: tuple[str, ...] = ()
     stop_reason: str = ""
     review_uses: tuple[tuple[str, tuple[str, ...] | None], ...] = ()
+
+    @property
+    def proof_state_cost(self) -> int:
+        return int(self.action is DirectorAction.DISPATCH and self.agent_id in PROOF_STATE_AGENT_IDS)
 
     def to_json(self) -> dict[str, Any]:
         value = {
@@ -531,14 +536,29 @@ def _decision_errors(decision: DirectorDecision):
         )
 
 
+def needs_assembly(inputs: Mapping) -> bool:
+    review = inputs.get("previous_whole_review")
+    incumbent = inputs.get("accepted_candidate_ref")
+    return (
+        not review or review["later_material"] or not incumbent
+        or review["ref"] != str(Path(incumbent).parent / "verification/verification.json")
+    )
+
+
 def validate_director_stop(
     decision: DirectorDecision,
     *,
     proof_states_remaining: int | None,
     research_rounds_remaining: int | None,
+    reserve_for_assembly: bool = False,
 ) -> None:
     if decision.action is not DirectorAction.STOP:
         return
+    if decision.stop_reason == "BUDGET_EXHAUSTED" and reserve_for_assembly and research_rounds_remaining != 0:
+        raise DirectorProtocolError(
+            "Prover can still assemble the committed mathematical work within the remaining rounds.",
+            field="action", related_fields=("stop_reason",),
+        )
     if decision.stop_reason == "BUDGET_EXHAUSTED" and not (
         proof_states_remaining == 0 or research_rounds_remaining == 0
     ):
@@ -559,6 +579,102 @@ def validate_director_stop(
         )
 
 
+def director_obligation_errors(
+    task: DirectorDecision,
+    obligation_versions: Mapping[str, str],
+    obligation_branches: Mapping[str, str],
+):
+    """Bind all commissioned obligations to the task's branch."""
+    unknown = sorted(set(task.obligation_ids) - obligation_versions.keys())
+    if unknown:
+        yield DirectorProtocolError(
+            "Use registered obligations. Unknown: " + ", ".join(unknown),
+            field="obligation_ids",
+        )
+        return
+    owners = {obligation_branches[ident] for ident in task.obligation_ids if ident in obligation_branches}
+    if not owners or owners == {task.branch_id}:
+        return
+    route_fields = ("next_step_kind", "change_refs", "input_refs") if task.agent_id == "planner" else ()
+    if len(owners) == 1:
+        if not task.branch_id:
+            return  # The dispatch protocol reports the missing branch.
+        expected, = owners
+        yield DirectorProtocolError(
+            f"The assigned obligations belong to branch {expected}. Use that branch.",
+            field="branch_id",
+            related_fields=route_fields,
+        )
+    else:
+        yield DirectorProtocolError(
+            "Assign obligations from one branch per work order. Cite other branches as evidence.",
+            field="obligation_ids",
+            related_fields=("branch_id", *route_fields),
+        )
+
+
+def author_before_assembly(agent_ids, proof_states_remaining, research_rounds_remaining):
+    """Identify a derivation that must commit before the last assembly snapshot."""
+    if len(agent_ids) < 2 or proof_states_remaining == 0 or research_rounds_remaining in (0, 1):
+        return None
+    if research_rounds_remaining == 2 or (proof_states_remaining == 1 and "prover" in agent_ids):
+        return next((agent for agent in agent_ids if agent in PROOF_STATE_AGENT_IDS), None)
+    return None
+
+
+def director_dispatch_budget_errors(
+    decision: DirectorDecision,
+    *,
+    proof_states_remaining: int | None,
+    research_rounds_remaining: int | None,
+    reserve_for_assembly: bool = False,
+):
+    """Reject work that cannot be reserved before the Host saves its receipt."""
+    if decision.action is not DirectorAction.DISPATCH:
+        return
+    tasks = (decision, *decision.parallel_tasks)
+    replace_ticket = tuple(
+        field for field in decision.to_json() if field not in {"action", "parallel_tasks"}
+    ) + ("stop_reason",)
+    if proof_states_remaining is not None:
+        if decision.proof_state_cost > proof_states_remaining:
+            yield DirectorProtocolError(
+                "No proof states remain for this task. Dispatch eligible work such as Prover, or justify STOP.",
+                field="action", related_fields=replace_ticket,
+            )
+        elif sum(task.proof_state_cost for task in tasks) > proof_states_remaining:
+            yield DirectorProtocolError(
+                "The companion exceeds the shared proof-state budget. Keep the primary task and remove or replace the companion.",
+                field="parallel_tasks",
+            )
+    if author_before_assembly(
+        [task.agent_id for task in tasks], proof_states_remaining, research_rounds_remaining
+    ):
+        yield DirectorProtocolError(
+            "Dispatch Research or RCI alone first. Assemble after its result is committed.",
+            field="parallel_tasks",
+            related_fields=() if decision.proof_state_cost else replace_ticket,
+        )
+        return
+    if research_rounds_remaining is None:
+        return
+    slots = research_rounds_remaining
+    has_prover = any(task.agent_id == "prover" for task in tasks[:slots])
+    if reserve_for_assembly and not has_prover:
+        slots -= 1
+    if slots < 1:
+        yield DirectorProtocolError(
+            "Use the last research round for Prover to assemble the supported result, or justify STOP."
+            if reserve_for_assembly else "No research round remains for dispatch.",
+            field="action", related_fields=replace_ticket + ("parallel_tasks",),
+        )
+    elif len(tasks) > slots:
+        yield DirectorProtocolError(
+            "The companion does not fit the available research rounds. Keep the primary and remove the companion.",
+            field="parallel_tasks",
+        )
+
+
 def validate_director_reference_bindings(
     decision: DirectorDecision, workdir: Path
 ) -> None:
@@ -575,7 +691,7 @@ def validate_director_reference_bindings(
 def director_reference_errors(
     decision: DirectorDecision, workdir: Path, *, require_bindings: bool = False
 ):
-    from pace.artifacts.workspace import is_call_path, path_has_symlink_component
+    from pace.artifacts.workspace import is_private_transport_path, path_has_symlink_component
     from pace.contracts.research.memory import binding, check_source_ownership
 
     root = Path(workdir).resolve()
@@ -614,8 +730,7 @@ def director_reference_errors(
             or PureWindowsPath(ref).drive
             or "\\" in ref
             or any(part in {".", "..", ""} for part in ref.split("/"))
-            or is_call_path(path)
-            or path.name.startswith("private_")
+            or is_private_transport_path(path)
         ):
             yield DirectorProtocolError(
                 "research_problem_ref must be an exact run-relative question file",

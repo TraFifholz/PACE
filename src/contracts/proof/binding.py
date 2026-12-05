@@ -399,6 +399,7 @@ def resolve_verification_binding(
     }
     return {
         "status": status,
+        "target_complete": status == "PASS" and auditor.get("target_complete") is True,
         "binding": binding,
         "manifest": manifest,
         "verification_report": verification,
@@ -482,6 +483,7 @@ def resolve_verification(
     )
     return {
         "status": status,
+        "target_complete": False,
         "verification_report": report,
         "final_result": final,
         **reports,

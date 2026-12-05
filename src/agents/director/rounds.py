@@ -17,7 +17,7 @@ from pace.agents.director.state import (
     _unsafe_ref_syntax,
 )
 from pace.agents.prompt_composer import PromptComposerResult
-from pace.artifacts.workspace import is_call_path
+from pace.artifacts.workspace import is_private_transport_path
 from pace.contracts.research.director_protocol import (
     DIRECTOR_FIELDS,
     DIRECTOR_PROTOCOL_SCHEMA_VERSION,
@@ -239,8 +239,7 @@ def _validate_assignment(
         path = Path(raw)
         if (
             _unsafe_ref_syntax(raw)
-            or is_call_path(path)
-            or path.name.startswith("private_")
+            or is_private_transport_path(path)
         ):
             raise DirectorLedEngineError(
                 f"Director assignment {field_name} must be a public relative ref"
@@ -504,12 +503,6 @@ def _invoke(handler: Callable[..., Any] | None, kwargs: Mapping[str, Any]) -> An
     return handler(**accepted)
 
 
-def _is_private_transport_path(path: Path) -> bool:
-    """Return whether a canonical relative path names hidden transport data."""
-
-    return is_call_path(path) or path.name.startswith("private_")
-
-
 def _validate_specialist_result_agent_id(
     result_record: Mapping[str, Any],
     *,
@@ -523,12 +516,7 @@ def _validate_specialist_result_agent_id(
 
 
 def _unique_strings(values: Iterable[str]) -> tuple[str, ...]:
-    result: list[str] = []
-    for value in values:
-        text = str(value or "").strip()
-        if text and text not in result:
-            result.append(text)
-    return tuple(result)
+    return tuple(dict.fromkeys(text for value in values if (text := str(value or "").strip())))
 
 
 def _read_json(path: Path) -> dict[str, Any]:

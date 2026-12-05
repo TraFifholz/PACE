@@ -13,6 +13,14 @@ class Problem:
     source: str
 
 
+def normalize_newlines(value: str) -> str:
+    return str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def canonical_problem_text(value: str) -> str:
+    return normalize_newlines(value).rstrip("\n") + "\n"
+
+
 class ProblemInputError(ValueError):
     error_code = "invalid_problem_input"
 

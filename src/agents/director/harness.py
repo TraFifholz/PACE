@@ -22,11 +22,12 @@ from pace.agents.orientation import (
 )
 from pace.artifacts.setup import load_setup, save_setup, setup_ref
 from pace.artifacts.workspace import RunWorkspace, work_ref
-from pace.contracts.problem.loader import Problem
+from pace.contracts.problem.loader import Problem, canonical_problem_text
 from pace.pipeline_types import (
     PipelineConfig,
     PipelineResult,
 )
+from pace.reporting.terminal_report import FINAL_REPORT_SCHEMA_VERSION
 from pace.runtime.llm import build_llm
 from pace.runtime.profiling import ProfileRecorder
 from pace.runtime.prompts import (
@@ -35,14 +36,6 @@ from pace.runtime.prompts import (
     validate_resource_snapshot,
 )
 from pace.runtime.semantic import StructuredSemanticResult
-
-
-def _canonical_problem_text(value: Any) -> str:
-    """Use the run-wide UTF-8/LF representation for the literal problem."""
-
-    return (
-        str(value or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
-    )
 
 
 def _director_control_context(
@@ -185,7 +178,7 @@ class DirectorHarness:
             state = {
                 "schema_version": "setup_state/v2",
                 "turn_id": ws.turn_id,
-                "problem_text": _canonical_problem_text(problem.text),
+                "problem_text": canonical_problem_text(problem.text),
                 "phase": "RESOURCES",
                 "policy": {
                     "resource_variant": self.config.resource_variant,
@@ -286,8 +279,6 @@ class DirectorHarness:
                 ):
                     return self._finalize_director_led_setup_failure(
                         ws,
-                        problem,
-                        profiler,
                         reason_code=reason,
                         detail=orientation
                         if isinstance(orientation, dict)
@@ -338,8 +329,6 @@ class DirectorHarness:
         except Exception as exc:
             return self._finalize_director_led_setup_failure(
                 ws,
-                problem,
-                profiler,
                 reason_code=reason,
                 detail={"error_type": type(exc).__name__, "message": str(exc)},
             )
@@ -366,7 +355,7 @@ class DirectorHarness:
         if state["policy"]["mode"] == "proof":
             from pace.agents.director.proof import run_proof
 
-            return run_proof(self, ws, problem)
+            return run_proof(self, ws)
         initial = DirectorLedState.from_json(
             json.loads(
                 ws.path(ws.work_ref("state/director_state.json")).read_text(
@@ -442,17 +431,7 @@ class DirectorHarness:
                 resource_variant=policy["resource_variant"],
             )
             prepare_agent_environments(workspace.root, mode="proof")
-            return run_proof(
-                self,
-                workspace,
-                Problem(
-                    problem_id=workspace.problem_id,
-                    text=workspace.path(
-                        workspace.work_ref("input/problem.md")
-                    ).read_text(),
-                    source="",
-                ),
-            )
+            return run_proof(self, workspace)
         from pace.agents.director.recovery import (
             RecoveryError,
             load_director_checkpoint,
@@ -645,8 +624,6 @@ class DirectorHarness:
     def _finalize_director_led_setup_failure(
         self,
         ws: RunWorkspace,
-        problem: Problem,
-        profiler: ProfileRecorder,
         *,
         reason_code: str,
         detail: dict[str, Any],
@@ -674,10 +651,11 @@ class DirectorHarness:
         )
         report_ref = ws.work_ref("final_report.json")
         report = {
-            "schema_version": "final_report/v8",
+            "schema_version": FINAL_REPORT_SCHEMA_VERSION,
             "problem_id": ws.problem_id,
             "run_status": "completed_with_operational_error",
             "result": "FAILED",
+            "target_complete": False,
             "reason_code": reason_code,
             "termination_owner": "INTERFACE",
             "operational_failure_owner": "INITIALIZATION",
@@ -728,7 +706,7 @@ class DirectorHarness:
     ) -> dict[str, Any]:
         ws.write_text(ws.work_ref("input/request.md"), request)
         ws.write_text(
-            ws.work_ref("input/problem.md"), _canonical_problem_text(problem.text)
+            ws.work_ref("input/problem.md"), canonical_problem_text(problem.text)
         )
         return self._prepare_setup(
             ws,

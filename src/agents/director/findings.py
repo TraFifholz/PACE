@@ -653,18 +653,6 @@ def _application_groups(root):
     return by_manuscript
 
 
-def check_applications(*, llm, root, retry_errors=False, findings=None):
-    """Review applications without scheduling additional standalone publications."""
-    return all(
-        _check_application_group(
-            llm=llm, root=root, apps=apps, retry_errors=retry_errors,
-            finding=(findings or {}).get(ref),
-        )
-        for ref, groups in _application_groups(root).items()
-        for apps in groups
-    )
-
-
 def _check_application_group(
     *, llm, root, apps, retry_errors, finding=None, retry_of=None
 ):

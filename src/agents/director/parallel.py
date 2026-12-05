@@ -37,7 +37,7 @@ def reserve_batch(engine, state, decision):
     for task in proposed:
         if len(tasks) == slots:
             break
-        cost = engine._proof_state_cost(task, state)
+        cost = task.proof_state_cost
         if cost <= credits:
             tasks.append(task)
             credits -= cost
@@ -288,7 +288,9 @@ def run_batch(engine, state, *, control_context):
         candidates = tuple(item.candidate_ref for item in results
                            if item.terminal_result == "PASS" and item is not winner)
         merged = engine.after_candidate_pass(
-            merged, candidates=(*candidates, winner.candidate_ref), reserved_through=state.round_index
+            merged, candidates=(*candidates, winner.candidate_ref), reserved_through=state.round_index,
+            # Older reservations can pair the last derivation with a stale Prover.
+            unseen_material=any(task["agent_id"] in {"research", "rci", "survey"} for task in tasks),
         )
     committed = engine._persist_state(merged)
     publish_progress(

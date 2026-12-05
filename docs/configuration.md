@@ -126,6 +126,11 @@ An unset round cap does not exhaust the budget. The Host checks a budget-based
 stop against those counts; a false budget stop triggers one correction of the
 scheduling decision. If that correction fails, the scheduling checkpoint
 remains resumable. An early stop for lack of an actionable task must state why.
+An unaffordable dispatch enters the same correction path before a task is
+reserved. With two research rounds left, dispatch new Research or RCI work
+alone. Even with no round cap, work using the last proof state must commit
+before Prover starts. The final Prover ticket includes the committed mathematical handoff.
+Assembly counts against the configured round cap.
 
 ## Writing tasks
 

@@ -11,6 +11,7 @@ from pace.contracts.proof.binding import (
     load_active_target,
     resolve_verification_binding,
 )
+from pace.reporting.terminal_report import FINAL_REPORT_SCHEMA_VERSION
 from pace.runtime.prompts import (
     materialize_run_resources,
     render_prompt_template,
@@ -49,7 +50,7 @@ def initialize_proof_state(ws, *, max_loops, resource_variant):
     return state
 
 
-def run_proof(pipeline, ws, problem):
+def run_proof(pipeline, ws):
     """Resume only the committed phase; no Director or RCI is constructed."""
     ref = ws.work_ref("state/proof_state.json")
     state = json.loads(ws.path(ref).read_text())
@@ -379,10 +380,11 @@ def _finish(pipeline, ws, state, target_id):
             )
         passed = resolved["status"] == "PASS"
         report = {
-            "schema_version": "final_report/v8",
+            "schema_version": FINAL_REPORT_SCHEMA_VERSION,
             "problem_id": ws.problem_id,
             "run_status": "completed",
             "result": "PASS" if passed else "FAILED",
+            "target_complete": resolved.get("target_complete", False),
             "mathematical_status": "VERIFIED" if passed else "OPEN",
             "answer_mode": resolved.get("final_result", {}).get("answer_mode", ""),
             "terminal_kind": "PROOF",

@@ -9,7 +9,7 @@ from typing import Any
 from pace.artifacts.setup import load_setup
 from pace.artifacts.workspace import (
     RunWorkspace,
-    is_call_path,
+    is_private_transport_path,
     path_has_symlink_component,
     work_ref,
 )
@@ -276,6 +276,10 @@ def _validate_terminal_report_binding(
             raise ProofBindingError("terminal target reference is inconsistent")
         if report["result"] == "PASS" and resolved["status"] != "PASS":
             raise ProofBindingError("PASS terminal report has no verified proof chain")
+        if "target_complete" in report and report["target_complete"] != (
+            report["result"] == "PASS" and resolved["target_complete"]
+        ):
+            raise ProofBindingError("terminal target_complete differs from the verified coverage")
     except (ProofBindingError, KeyError) as exc:
         raise RecoveryError("invalid_final_report", str(exc)) from exc
 
@@ -301,7 +305,7 @@ def _bound_artifact(
         or path.is_absolute()
         or PureWindowsPath(ref).is_absolute()
         or any(part in {".", ".."} for part in raw_parts)
-        or _is_private_transport_path(path)
+        or is_private_transport_path(path)
     ):
         raise RecoveryError(
             "invalid_final_report",
@@ -322,7 +326,7 @@ def _bound_artifact(
             "invalid_final_report",
             f"terminal {name} escapes the run workspace: {ref}",
         ) from exc
-    if _is_private_transport_path(relative):
+    if is_private_transport_path(relative):
         raise RecoveryError(
             "invalid_final_report",
             f"terminal {name} points to a private or transport artifact: {ref}",
@@ -351,9 +355,3 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise RecoveryError("invalid_final_report", f"JSON object required: {path}")
     return value
-
-
-def _is_private_transport_path(path: Path) -> bool:
-    """Return whether a path names hidden model transport data."""
-
-    return is_call_path(path) or path.name.startswith("private_")

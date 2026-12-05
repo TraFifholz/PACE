@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from pace.contracts.problem.loader import normalize_newlines
 from pace.runtime.json_values import dict_rows as _rows
 
 SCHEMA_VERSION = "target_contract/v5"
@@ -33,7 +34,7 @@ def validate_target_contract(value: Any, *, problem_text: str = "") -> tuple[dic
 def target_contract_text(value: Any) -> str:
     contract = value if isinstance(value, dict) else {}
     text = _literal_target_text(_rows(contract.get("required_clauses")))
-    return text or _normalize_newlines(
+    return text or normalize_newlines(
         str(
             contract.get("literal_target")
             or contract.get("target_statement")
@@ -59,13 +60,9 @@ def _contract_core(contract: dict[str, Any], *, clauses: list[dict[str, Any]]) -
     }
 
 
-def _normalize_newlines(value: Any) -> str:
-    return str(value or "").replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _literal_target_text(clauses: list[dict[str, Any]]) -> str:
     spans = [
-        _normalize_newlines(str(row.get("literal_span") or "").strip())
+        normalize_newlines(str(row.get("literal_span") or "").strip())
         for row in clauses
         if str(row.get("literal_span") or "").strip()
     ]

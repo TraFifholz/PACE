@@ -17,10 +17,11 @@ from functools import partial
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from pace.agents.director.rounds import _unique_strings
 from pace.artifacts.workspace import (
     _write_json_atomic,
     _write_text_atomic,
-    is_call_path,
+    is_private_transport_path,
     path_has_symlink_component,
     work_ref,
 )
@@ -584,8 +585,7 @@ def _safe_output_path(root: Path, output_ref: str) -> Path:
         or path.is_absolute()
         or PureWindowsPath(raw).is_absolute()
         or ".." in path.parts
-        or is_call_path(path)
-        or path.name.startswith("private_")
+        or is_private_transport_path(path)
     ):
         raise ValueError(
             "specialist output ref must be a relative path under the run workspace"
@@ -600,15 +600,6 @@ def _safe_output_path(root: Path, output_ref: str) -> Path:
     except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError("specialist output ref escapes the run workspace") from exc
     return destination
-
-
-def _unique_strings(values: Iterable[Any]) -> tuple[str, ...]:
-    result: list[str] = []
-    for value in values:
-        text = str(value or "").strip()
-        if text and text not in result:
-            result.append(text)
-    return tuple(result)
 
 
 def _jsonable(value: Any) -> Any:
