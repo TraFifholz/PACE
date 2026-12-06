@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,6 +20,13 @@ def restricted_call(tmp_path, monkeypatch, role, *, ending="complete"):
     monkeypatch.setenv("NL_PROOF_CLI_MAX_RETRIES", "0")
     monkeypatch.setenv("REMOTE_EXEC_ADDR", "offline-fixture")
     monkeypatch.setenv("REMOTE_EXEC_AUTH_TOKEN", "offline-fixture")
+    other_bin = tmp_path / "remote-python"
+    other_bin.mkdir()
+    for alias in ("python", "python3"):
+        forwarding_stub = other_bin / alias
+        forwarding_stub.write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
+        forwarding_stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(other_bin) + os.pathsep + os.environ["PATH"])
     prepare_role_environment(run.root, role, instructions="Check exactly the supplied statement.")
     home = role_home(run.root, role)
     (home / "session.json").write_text('{"thread_id":"old-private-thread"}')
@@ -82,10 +90,15 @@ for current in hidden:
     expect_denied(lambda: list((root / current).parent.iterdir()))
 expect_denied(lambda: Path({str(unlisted)!r}).read_text())
 expect_denied(lambda: Path("other-output.md").write_text("outside output declaration"))
+ssl_config = Path("/etc/ssl/openssl.cnf")
+if ssl_config.is_file():
+    assert ssl_config.read_bytes()
 scratch = Path(os.environ["TMPDIR"])
 script = scratch / "calculate.py"
 script.write_text("from math import comb\\nprint(comb(10, 3))\\n")
-value = subprocess.check_output([sys.executable, str(script)], text=True).strip()
+for interpreter in ("python", "python3"):
+    assert subprocess.check_output([interpreter, str(script)], text=True).strip() == "120"
+value = subprocess.check_output(["python3", str(script)], text=True).strip()
 output.write_text(value)
 (output_dir / "details.md").write_text("The recomputation used Python.")
 if {ending!r} == "linked":
