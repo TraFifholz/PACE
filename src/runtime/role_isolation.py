@@ -121,10 +121,21 @@ class RoleView:
         self, cmd: list[str], environment: dict[str, str], *, home: Path
     ) -> tuple[list[str], dict[str, str]]:
         ll = landlock_exec
+        interpreter = Path(sys.executable)
+        python_bin = interpreter.parent
+        aliases = ("python", "python3")
+        # Preserve an existing virtual environment's entry points. Image aliases
+        # may target remote-exec, which is unavailable to restricted roles.
+        if any((python_bin / alias).resolve() != interpreter.resolve() for alias in aliases):
+            python_bin = self.scratch / "bin"
+            python_bin.mkdir()
+            for alias in aliases:
+                (python_bin / alias).symlink_to(interpreter)
         env = {
             **{key: value for key, value in environment.items() if not key.startswith("REMOTE_EXEC_")},
             "HOME": str(home),
             "PWD": str(self.root),
+            "PATH": str(python_bin) + os.pathsep + (environment.get("PATH") or os.defpath),
             "TMPDIR": str(self.scratch),
             "XDG_CACHE_HOME": str(self.scratch / "cache"),
             "PYTHONPYCACHEPREFIX": str(self.scratch / "pycache"),
@@ -154,7 +165,8 @@ class RoleView:
             grant(location, ll.RUN_TREE, runtime=True)
         for location in (
             "/dev/urandom", "/dev/random", "/etc/passwd", "/etc/group", "/etc/hosts",
-            "/etc/nsswitch.conf", "/etc/resolv.conf", "/etc/ssl/certs", "/etc/ld.so.cache",
+            "/etc/nsswitch.conf", "/etc/resolv.conf", "/etc/ssl/certs", "/etc/ssl/openssl.cnf",
+            "/etc/ld.so.cache",
             "/usr/share/zoneinfo", "/usr/share/ca-certificates", "/usr/share/locale",
             Path(sys.prefix) / "pyvenv.cfg",
             Path(sys.base_prefix) / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "sitecustomize.py",
