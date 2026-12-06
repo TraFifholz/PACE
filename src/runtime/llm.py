@@ -817,6 +817,7 @@ def recover_pending_completion(
 ):
     """Reuse a completed Codex response when its Host died before semantic acceptance."""
     from pace.artifacts.workspace import path_has_symlink_component, stage_ref
+    from pace.runtime.input_protection import read_protected_snapshot
 
     root = Path(root).resolve()
     meta = metadata or {}
@@ -873,7 +874,7 @@ def recover_pending_completion(
         if not schema.is_file() or json.loads(schema.read_text()) != output_schema:
             return None
         manifest_path = directory / "protected_inputs/manifest.json"
-        if not manifest_path.is_file():
+        if not manifest_path.is_file() or path_has_symlink_component(root, manifest_path):
             return None
         manifest = json.loads(manifest_path.read_text())
         if manifest.get("status") != "CLOSED" or manifest.get("restored_paths"):
@@ -881,18 +882,17 @@ def recover_pending_completion(
         protected = set()
         for row in manifest["entries"]:
             original = Path(row["path"])
-            snapshot = manifest_path.parent / row["snapshot"]
             if (
                 not original.is_relative_to(root)
                 or ".." in original.parts
                 or path_has_symlink_component(root, original)
-                or not snapshot.is_relative_to(manifest_path.parent)
-                or ".." in snapshot.parts
-                or path_has_symlink_component(root, snapshot)
                 or not original.is_file()
-                or not snapshot.is_file()
-                or original.read_bytes() != snapshot.read_bytes()
             ):
+                return None
+            try:
+                if original.read_bytes() != read_protected_snapshot(root, manifest_path.parent, row):
+                    return None
+            except (OSError, ValueError, KeyError):
                 return None
             protected.add(original.relative_to(root).as_posix())
         if not protected.issuperset((*input_refs, record["prompt_ref"])):
