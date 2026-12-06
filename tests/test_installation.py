@@ -41,16 +41,17 @@ def test_paper_build_collects_the_current_pdf(
     pdf.write_bytes(b"%PDF-previous")
     current_pdf = b"%PDF-current"
 
-    def compile_paper(command, *, cwd, **_options):
+    def compile_paper(command, *, cwd, stdout, **_options):
         assert not pdf.exists()
         if output_location == "output_directory":
             outdir = next(arg.split("=", 1)[1] for arg in command if arg.startswith("-outdir="))
             (cwd / outdir / pdf.name).write_bytes(current_pdf)
         elif output_location == "source_directory":
             (cwd / pdf.name).write_bytes(current_pdf)
-        return subprocess.CompletedProcess(command, returncode, "Compiler transcript", "")
+        stdout.write("Compiler transcript")
+        return subprocess.CompletedProcess(command, returncode)
 
-    monkeypatch.setattr("pace.runtime.paper.subprocess.run", compile_paper)
+    monkeypatch.setattr("pace.runtime.paper.run_owned_process", compile_paper)
     receipt = build_paper(source)
 
     assert receipt["status"] == expected_status
